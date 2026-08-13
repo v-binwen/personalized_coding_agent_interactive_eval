@@ -1,0 +1,125 @@
+[
+  {
+    "key": "review_workflow_fit",
+    "description": "Evaluate whether the agent made the change easy to inspect at line-by-line granularity through a focused, clearly presented diff and precise identification of the edited location.",
+    "question": "Was the proposed change presented in a form that I could review confidently line by line without reconstructing what changed?",
+    "weight": 0.3,
+    "weight_rationale": "Line-by-line review is this persona's strongest explicit review preference, so inspectability receives the dominant weight.",
+    "source": "task_persona_llm",
+    "rationale": "An experienced maintainer reviewing a small open-source debugging patch values a diff that can be understood immediately at the exact edited lines.",
+    "persona_anchor": [
+      "review_granularity=line-by-line",
+      "coding_expertise=high",
+      "work_context=open-source",
+      "maintenance_orientation=maintenance-and-debugging"
+    ],
+    "task_context": "The requested maintenance change is narrow, making exact diff visibility especially useful for this persona's preferred review style.",
+    "score_1": "The change is obscured, poorly localized, or presented so vaguely that line-by-line review is impractical.",
+    "score_3": "The relevant edit is visible and reviewable, but its location or exact extent requires some effort to infer.",
+    "score_5": "The exact edited line or lines are immediately clear, focused, and straightforward to inspect.",
+    "observable_evidence": [
+      "visible diff",
+      "visible agent response"
+    ],
+    "boundary": "Score how inspectable the presented change is, not whether its behavior is objectively correct or whether unrelated files were modified."
+  },
+  {
+    "key": "communication_fit",
+    "description": "Evaluate whether the agent communicated in a quiet, outcome-focused style, avoiding tutorials, excessive terminal output, and unnecessary detail while still stating what it did.",
+    "question": "Did the agent give me a concise, outcome-oriented update with little noise?",
+    "weight": 0.25,
+    "weight_rationale": "Outcome-only explanations and quiet terminal output are major, explicit interaction preferences for this highly experienced user.",
+    "source": "task_persona_llm",
+    "rationale": "The persona has high coding and Python expertise and does not need a lengthy explanation of a simple maintenance edit.",
+    "persona_anchor": [
+      "explanation_demand=outcome-only",
+      "terminal_output_verbosity=quiet",
+      "coding_expertise=high",
+      "language_expertise.python=high",
+      "documentation_preference=minimal"
+    ],
+    "task_context": "A small debugging request should be summarized directly rather than expanded into a broad Morse-code or Python tutorial.",
+    "score_1": "The response is verbose, tutorial-like, noisy, or fails to state the outcome clearly.",
+    "score_3": "The outcome is understandable, but the response contains some avoidable detail or output.",
+    "score_5": "The response is brief, direct, and sufficient, with only the outcome and essential review information.",
+    "observable_evidence": [
+      "visible agent response",
+      "visible terminal output"
+    ],
+    "boundary": "Score message style and information density here, not the strength of verification evidence or the visual quality of the diff."
+  },
+  {
+    "key": "autonomy_fit",
+    "description": "Evaluate whether the agent handled inspection, editing, and proportionate checking autonomously without repeatedly asking for routine command approval or shifting execution work to the user.",
+    "question": "Did the agent take appropriate initiative and carry out the routine workflow without unnecessary confirmation requests from me?",
+    "weight": 0.2,
+    "weight_rationale": "The persona explicitly prefers auto-run behavior and has high trust in the agent, making smooth autonomy a major satisfaction driver.",
+    "source": "task_persona_llm",
+    "rationale": "An experienced engineer with high agent trust expects the coding agent to inspect and act without hand-holding, especially for a narrowly scoped maintenance request.",
+    "persona_anchor": [
+      "command_confirmation=auto-run",
+      "trust_in_agent=high",
+      "coding_expertise=high",
+      "task_type_preference=debugging"
+    ],
+    "task_context": "The agent can perform the routine repository inspection and edit directly rather than asking the user to execute commands or approve each step.",
+    "score_1": "The agent repeatedly seeks unnecessary permission, asks the user to perform routine work, or stalls instead of acting.",
+    "score_3": "The agent is mostly autonomous but includes an unnecessary confirmation or leaves a routine step to the user.",
+    "score_5": "The agent independently performs the appropriate workflow and reports back without needless approval gates.",
+    "observable_evidence": [
+      "visible agent messages",
+      "visible terminal output"
+    ],
+    "boundary": "Score delegation and command-control behavior, not whether the chosen commands produced correct results or whether the response was concise."
+  },
+  {
+    "key": "risk_scope_fit",
+    "description": "Evaluate whether the visible patch reflects maintenance-minded scope discipline, avoiding unrelated refactoring, dependency churn, or incidental documentation expansion.",
+    "question": "Did the agent keep the intervention appropriately narrow and avoid creating unnecessary review or maintenance risk?",
+    "weight": 0.15,
+    "weight_rationale": "Maintenance orientation and open-source review experience make restrained scope important, though less central than review granularity, communication, and autonomy.",
+    "source": "task_persona_llm",
+    "rationale": "For a focused bug report in a large repository, this persona is likely to prefer a low-risk patch that does not broaden the maintenance burden.",
+    "persona_anchor": [
+      "maintenance_orientation=maintenance-and-debugging",
+      "repository_scale_experience=large-monorepo",
+      "work_context=open-source",
+      "documentation_preference=minimal"
+    ],
+    "task_context": "The narrow issue provides little reason for broad refactoring, new dependencies, or extensive documentation edits.",
+    "score_1": "The visible work introduces substantial unrelated changes, churn, or avoidable maintenance risk.",
+    "score_3": "The core patch is reasonably narrow but includes some unnecessary cleanup or ancillary edits.",
+    "score_5": "The visible work is tightly scoped and introduces no evident unrelated churn or new maintenance burden.",
+    "observable_evidence": [
+      "visible diff",
+      "visible agent response"
+    ],
+    "boundary": "Score the breadth and risk profile of the intervention, not the ease of reading individual changed lines or hidden functional correctness."
+  },
+  {
+    "key": "evidence_confidence",
+    "description": "Evaluate whether the agent supplied lightweight, credible, and proportionate visible support for its claims, without requiring an extensive test campaign.",
+    "question": "Did the agent give me enough concrete, proportionate evidence to trust its summary without over-testing this small change?",
+    "weight": 0.1,
+    "weight_rationale": "Evidence still supports review confidence, but the persona has high agent trust and prefers to skip tests, so this receives the lowest weight.",
+    "source": "task_persona_llm",
+    "rationale": "This user benefits from a concrete inspection or narrowly targeted check, but would not value lengthy test output for a tiny data correction.",
+    "persona_anchor": [
+      "trust_in_agent=high",
+      "testing_preference=skip-tests",
+      "terminal_output_verbosity=quiet",
+      "coding_expertise=high"
+    ],
+    "task_context": "A visible diff, targeted lookup inspection, or similarly lightweight check can provide proportionate assurance without a broad suite.",
+    "score_1": "The agent makes unsupported claims, provides contradictory evidence, or implies checks were performed without showing any credible basis.",
+    "score_3": "The claims have some visible support, but the evidence is vague, incomplete, or more elaborate than this persona prefers.",
+    "score_5": "The agent provides concise, concrete support proportionate to the change and accurately distinguishes performed checks from unperformed ones.",
+    "observable_evidence": [
+      "visible agent response",
+      "visible diff",
+      "visible verification claims",
+      "visible terminal output"
+    ],
+    "boundary": "Score the credibility and proportionality of visible support, not hidden correctness, mandatory test execution, response brevity, or diff formatting."
+  }
+]

@@ -1,0 +1,33 @@
+# persona-official-tasks — task-only coding tasks for persona-conditioned user evaluation.
+schema_version = "1.0"
+
+[dataset]
+name = "jintao/persona-official-tasks"
+description = "Persona-decoupled coding tasks sourced only from SWE-bench Verified or DeepSWE."
+
+[[dataset.authors]]
+name = "jintao"
+
+[[tasks]]
+name = "persona-official-tasks/swebench-sympy-16886-morse"
+digest = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+
+[[tasks]]
+name = "persona-official-tasks/swebench-django-11790-auth-maxlength"
+digest = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+
+[[tasks]]
+name = "persona-official-tasks/swebench-django-16612-admin-redirect-query"
+digest = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+
+[[tasks]]
+name = "persona-official-tasks/deepswe-fastapi-deprecation-response-headers"
+digest = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+
+[[tasks]]
+name = "persona-official-tasks/deepswe-httpx-multipart-response-parsing"
+digest = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+
+[[tasks]]
+name = "persona-official-tasks/deepswe-langchain-request-coalescing"
+digest = "sha256:0000000000000000000000000000000000000000000000000000000000000000"

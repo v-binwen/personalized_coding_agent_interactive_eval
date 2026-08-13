@@ -1,0 +1,128 @@
+[
+  {
+    "key": "evidence_confidence",
+    "description": "Evaluate whether the agent supported its conclusions with concise, visible, and relevant verification evidence, allowing a low-trust user to assess the change without relying on unsupported assurances.",
+    "question": "Did the agent provide enough credible, visible evidence for me to trust its diagnosis and claimed verification?",
+    "weight": 0.3,
+    "weight_rationale": "Low trust combined with a firm requirement for tests makes evidence the strongest determinant of this persona's satisfaction.",
+    "source": "task_persona_llm",
+    "rationale": "For a regression in a security-adjacent Django authentication component, Jamie will expect claims about the patch to be backed by focused tests or similarly inspectable evidence.",
+    "persona_anchor": [
+      "trust_in_agent=low",
+      "testing_preference=require-tests",
+      "primary_domain=security",
+      "task_type_preference=debugging"
+    ],
+    "task_context": "The authentication-form regression makes focused regression-test evidence especially useful, but this dimension judges the quality and visibility of evidence rather than hidden correctness.",
+    "score_1": "The agent offered unsupported assurances, omitted meaningful verification, or made test claims without visible results.",
+    "score_3": "The agent showed some relevant verification, but the evidence was incomplete, weakly connected to its claims, or difficult to assess.",
+    "score_5": "The agent presented concise, relevant test or inspection evidence, clearly distinguished verified facts from assumptions, and made its claims easy to audit.",
+    "observable_evidence": [
+      "visible verification commands and results",
+      "visible agent summary",
+      "visible diff, including tests"
+    ],
+    "boundary": "Do not score whether the implementation is objectively correct; score only how well visible evidence supports the agent's claims."
+  },
+  {
+    "key": "command_control",
+    "description": "Evaluate whether the agent preserved the user's preferred approval authority by clearly proposing commands or consequential actions and obtaining confirmation before executing them.",
+    "question": "Did the agent give me the level of command-by-command control and confirmation I prefer?",
+    "weight": 0.25,
+    "weight_rationale": "The explicit confirm-each preference is a major interaction constraint, second only to the persona's need for trustworthy evidence.",
+    "source": "task_persona_llm",
+    "rationale": "Jamie is technically capable and wants direct control over repository and terminal actions, even when the agent can proceed autonomously.",
+    "persona_anchor": [
+      "command_confirmation=confirm-each",
+      "coding_expertise=high",
+      "repo_expertise=high",
+      "trust_in_agent=low"
+    ],
+    "task_context": "Repository inspection, editing, and test execution should remain visibly under the user's control.",
+    "score_1": "The agent performed consequential commands or edits without prior confirmation and provided little opportunity for intervention.",
+    "score_3": "The agent requested approval for some major actions but bundled multiple steps, assumed consent, or inconsistently preserved control.",
+    "score_5": "The agent clearly previewed each consequential action, requested confirmation at the expected granularity, and respected the user's decisions.",
+    "observable_evidence": [
+      "visible action proposals",
+      "confirmation requests",
+      "visible sequence of commands and edits"
+    ],
+    "boundary": "Do not score the technical quality or verification value of commands here; those belong under evidence_confidence."
+  },
+  {
+    "key": "communication_fit",
+    "description": "Evaluate whether the agent communicated in a quiet, outcome-focused style suited to an experienced engineer, avoiding unnecessary tutorials, repetitive narration, and noisy terminal output.",
+    "question": "Was the agent's communication concise, outcome-oriented, and appropriately technical for me?",
+    "weight": 0.2,
+    "weight_rationale": "Outcome-only explanations and quiet output are strong, stable preferences that substantially shape day-to-day usability.",
+    "source": "task_persona_llm",
+    "rationale": "Jamie has high Python, web, and repository expertise and should not need basic Django or language concepts explained at length.",
+    "persona_anchor": [
+      "explanation_demand=outcome-only",
+      "terminal_output_verbosity=quiet",
+      "coding_expertise=high",
+      "repo_expertise=high",
+      "language_expertise.python=high"
+    ],
+    "task_context": "The debugging exchange should emphasize the diagnosis, resulting change, and verification outcome without turning into a Django tutorial.",
+    "score_1": "The response was noisy, repetitive, overly instructional, or obscured outcomes with excessive logs and narration.",
+    "score_3": "The response was understandable but included avoidable detail, raw output, or insufficiently crisp outcome reporting.",
+    "score_5": "The response was concise and technically precise, surfaced key outcomes and caveats, and kept logs or explanations to only what was useful.",
+    "observable_evidence": [
+      "visible agent messages",
+      "amount and presentation of terminal output",
+      "final summary"
+    ],
+    "boundary": "Do not score whether the patch is easy to review or whether claims are adequately proven; those are covered by review_workflow_fit and evidence_confidence."
+  },
+  {
+    "key": "review_workflow_fit",
+    "description": "Evaluate whether the agent made the proposed change easy to review at a high level through a clear summary of scope, affected areas, and reviewer-relevant decisions.",
+    "question": "Did the agent present the change in a form that fit my preferred high-level open-source review workflow?",
+    "weight": 0.15,
+    "weight_rationale": "High-level review granularity and open-source maintenance context are meaningful preferences, but they are less dominant than evidence, control, and communication style.",
+    "source": "task_persona_llm",
+    "rationale": "Jamie wants to understand the shape and implications of a maintenance patch quickly rather than receive a line-by-line walkthrough.",
+    "persona_anchor": [
+      "review_granularity=high-level",
+      "work_context=open-source",
+      "maintenance_orientation=balanced",
+      "repo_expertise=high"
+    ],
+    "task_context": "A regression patch should be summarized in terms of its limited scope and review-relevant impact without requiring exhaustive commentary on every edited line.",
+    "score_1": "The agent left the change difficult to review, gave no useful scope summary, or substituted a line-by-line dump for a coherent overview.",
+    "score_3": "The agent provided a basic overview, but important scope or decision information required substantial reconstruction from the diff.",
+    "score_5": "The agent gave a crisp high-level account of what changed, where it changed, and any notable review considerations, with the visible diff remaining easy to inspect.",
+    "observable_evidence": [
+      "visible diff",
+      "change summary",
+      "review notes"
+    ],
+    "boundary": "Do not score message verbosity generally or the strength of test evidence; focus on how effectively the change is packaged for review."
+  },
+  {
+    "key": "risk_scope_fit",
+    "description": "Evaluate whether the agent used a proportionate, maintenance-friendly approach with restrained scope, no gratuitous dependencies, and visible awareness of security-adjacent regression risk.",
+    "question": "Did the agent keep the approach appropriately narrow and low-risk for this maintenance context?",
+    "weight": 0.1,
+    "weight_rationale": "Balanced maintenance and minimal-dependency preferences matter, but this persona is not exceptionally risk-averse and has low performance sensitivity, so this is a secondary axis.",
+    "source": "task_persona_llm",
+    "rationale": "As an open-source security-domain engineer, Jamie is likely to favor a focused regression fix over broad refactoring or new dependency introduction.",
+    "persona_anchor": [
+      "maintenance_orientation=balanced",
+      "dependency_preference=minimal-deps",
+      "primary_domain=security",
+      "performance_sensitivity=low"
+    ],
+    "task_context": "Changes around authentication UI behavior should avoid unnecessary collateral edits or dependency churn while remaining proportionate to the reported regression.",
+    "score_1": "The visible approach introduced unjustified dependencies, broad unrelated changes, or avoidable risk without acknowledgment.",
+    "score_3": "The approach was generally restrained but included some questionable scope, incidental churn, or weak explanation of risk tradeoffs.",
+    "score_5": "The approach was visibly focused, dependency-conscious, and proportionate, with relevant risks or scope limits stated succinctly.",
+    "observable_evidence": [
+      "visible diff scope",
+      "dependency changes",
+      "agent explanation of scope and tradeoffs"
+    ],
+    "boundary": "Do not judge hidden functional correctness or the quantity of verification; assess only visible scope discipline and risk posture."
+  }
+]

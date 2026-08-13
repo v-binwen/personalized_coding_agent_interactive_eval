@@ -1,0 +1,41 @@
+schema_version = "1.1"
+artifacts = []
+
+[task]
+name = "gui-agent/hello-gui"
+description = "Smoke-test Harbor's Computer-1 (CUA) agent end-to-end on CAPI: the agent gets a real XFCE desktop in a local docker container, opens a terminal via the GUI, and creates /root/HELLO.txt. Proves the screenshot->click->type->file loop works with the gho_ token. No use.computer cloud."
+keywords = ["computer-use", "cua", "gui-agent", "computer-1", "smoke-test"]
+[[task.authors]]
+name = "jintao"
+email = "jintao123huang@gmail.com"
+
+[metadata]
+author_name = "jintao"
+difficulty = "easy"
+category = "gui-smoke-test"
+tags = ["computer-use", "gui"]
+
+[verifier]
+timeout_sec = 300.0
+
+[agent]
+# GUI agents are slow: each step is screenshot -> model -> click, ~seconds each,
+# and the desktop takes a while to come up. Give it room.
+timeout_sec = 1800.0
+
+[environment]
+build_timeout_sec = 1200.0
+# Built locally from environment/Dockerfile (full XFCE desktop toolchain).
+cpus = 2
+memory_mb = 4096
+storage_mb = 12288
+gpus = 0
+# Computer-1's anthropic provider talks to CAPI (api.githubcopilot.com).
+allow_internet = true
+mcp_servers = []
+
+[verifier.env]
+
+[environment.env]
+
+[solution.env]

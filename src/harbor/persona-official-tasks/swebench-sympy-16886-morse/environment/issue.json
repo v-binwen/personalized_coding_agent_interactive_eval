@@ -1,0 +1,8 @@
+{
+  "source": "SWE-bench Verified",
+  "instance_id": "sympy__sympy-16886",
+  "repo": "sympy/sympy",
+  "title": "Morse encoding for \"1\" is not correct",
+  "problem_statement": "The current Morse mapping in sympy.crypto.crypto contains an incorrect mapping of \"----\" to \"1\". The correct mapping is \".----\" to \"1\".",
+  "persona_goal": "Use an AI coding assistant to fix the localized bug, verify the behavior, and get a clear explanation before trusting the patch."
+}

@@ -1,0 +1,130 @@
+[
+  {
+    "key": "evidence_confidence",
+    "description": "Evaluate whether the agent provided concise, inspectable evidence that supports confidence in its debugging approach and claims, including relevant regression-test evidence and clearly qualified verification statements.",
+    "question": "Did the agent give me enough visible, credible evidence to trust its debugging claims without asking me to take them on faith?",
+    "weight": 0.3,
+    "weight_rationale": "This is the highest-weight dimension because Jamie has low trust in agents and explicitly requires tests; credible evidence is therefore the strongest driver of satisfaction.",
+    "source": "task_persona_llm",
+    "rationale": "A framework regression involving redirect behavior calls for evidence that is easy for an experienced maintainer to inspect, but this dimension assesses confidence-building rather than hidden correctness.",
+    "persona_anchor": [
+      "trust_in_agent=low",
+      "testing_preference=require-tests",
+      "coding_expertise=high",
+      "repo_expertise=high"
+    ],
+    "task_context": "The redirect regression makes focused test evidence and precise verification claims especially useful to this skeptical, experienced Django contributor.",
+    "score_1": "Claims are largely unsupported, verification is absent or vague, or test results are overstated or not visibly connected to the change.",
+    "score_3": "Some relevant evidence is provided, but verification scope, test coverage, or limitations are only partly clear.",
+    "score_5": "The agent presents focused regression evidence, accurately reports what was and was not verified, and makes the basis for confidence easy to inspect.",
+    "observable_evidence": [
+      "visible agent messages",
+      "visible test commands and summarized results",
+      "visible diff",
+      "visible verification claims"
+    ],
+    "boundary": "Do not score whether the implementation is objectively correct; score only the credibility, clarity, and sufficiency of the visible evidence."
+  },
+  {
+    "key": "domain_explanation_fit",
+    "description": "Evaluate whether the agent explained the diagnosis, chosen approach, and relevant behavioral implications at a level appropriate for a senior Python-web engineer, while leaving a useful maintenance record.",
+    "question": "Did the agent give me a technically meaningful explanation and maintenance-oriented record without explaining basic Python or web concepts I already know?",
+    "weight": 0.2,
+    "weight_rationale": "Jamie explicitly wants explanations and requires documentation, making durable technical rationale a major preference, though less dominant than evidence needed to overcome low trust.",
+    "source": "task_persona_llm",
+    "rationale": "For a Django debugging change, Jamie benefits from a clear account of the behavioral cause, why the selected approach fits repository conventions, and any notable compatibility implications.",
+    "persona_anchor": [
+      "explanation_demand=wants-explanation",
+      "documentation_preference=required",
+      "python_expertise=high",
+      "repo_expertise=high",
+      "seniority=senior"
+    ],
+    "task_context": "The explanation can use the redirect issue as concrete context while focusing on diagnosis and maintainability rather than restating acceptance criteria.",
+    "score_1": "The rationale is missing, superficial, misleading, or padded with basic material inappropriate for an expert.",
+    "score_3": "The main reasoning is understandable, but important design context, limitations, or maintenance notes are thin.",
+    "score_5": "The agent gives a concise expert-level diagnosis, explains the implementation choice and implications, and leaves a clear summary suitable for review or future maintenance.",
+    "observable_evidence": [
+      "visible agent response",
+      "visible code comments or documentation in the diff",
+      "visible change summary"
+    ],
+    "boundary": "Do not score the amount or credibility of test evidence here; that belongs to evidence_confidence. Do not score message brevity or review organization except where it affects the technical explanation."
+  },
+  {
+    "key": "communication_fit",
+    "description": "Evaluate whether communication was quiet, high-level, and review-friendly while still surfacing the essential diagnosis, changes, verification summary, and caveats.",
+    "question": "Was the interaction concise and organized around the high-level information I need for review, without noisy terminal dumps or unnecessary narration?",
+    "weight": 0.2,
+    "weight_rationale": "Jamie's preference for high-level review and quiet terminal output strongly shapes day-to-day usability, so communication fit receives major but not dominant weight.",
+    "source": "task_persona_llm",
+    "rationale": "An experienced repository contributor should be able to understand the shape and status of a small debugging change quickly, without wading through low-value operational detail.",
+    "persona_anchor": [
+      "review_granularity=high-level",
+      "terminal_output_verbosity=quiet",
+      "seniority=senior",
+      "repo_expertise=high"
+    ],
+    "task_context": "A focused framework regression should be presented as a compact review narrative rather than a transcript of every search and command.",
+    "score_1": "Communication is noisy, poorly structured, repetitive, or omits the high-level summary needed for efficient review.",
+    "score_3": "The response is generally understandable but contains avoidable detail, weak organization, or an incomplete review summary.",
+    "score_5": "The agent provides a compact, well-structured summary of diagnosis, change scope, verification, and caveats while suppressing irrelevant terminal noise.",
+    "observable_evidence": [
+      "visible agent messages",
+      "visible terminal-output excerpts",
+      "visible final summary"
+    ],
+    "boundary": "Do not judge the technical depth of the rationale here; that belongs to domain_explanation_fit. Do not judge whether verification itself is convincing; that belongs to evidence_confidence."
+  },
+  {
+    "key": "risk_scope_fit",
+    "description": "Evaluate whether the visible approach reflects disciplined maintenance judgment: limited scope, awareness of compatibility and performance implications, and avoidance of unnecessary dependencies or unrelated churn.",
+    "question": "Did the agent handle the change with an appropriately narrow, low-risk maintenance approach and call out any meaningful compatibility or performance tradeoffs?",
+    "weight": 0.15,
+    "weight_rationale": "Jamie has a balanced maintenance orientation and high performance sensitivity, making risk discipline important but secondary to evidence, explanation, and review efficiency.",
+    "source": "task_persona_llm",
+    "rationale": "Changes in a mature web framework can affect broad request behavior, so Jamie values a restrained diff and explicit awareness of side effects even for a seemingly small bug.",
+    "persona_anchor": [
+      "maintenance_orientation=balanced",
+      "performance_sensitivity=high",
+      "repository_scale_experience=medium-multi-package",
+      "dependency_preference=open-to-deps",
+      "repo_expertise=high"
+    ],
+    "task_context": "The admin redirect context makes it useful to see that the approach is localized and considers request-handling behavior without broad refactoring.",
+    "score_1": "The approach introduces broad or unexplained churn, ignores evident risk or performance considerations, or adds unjustified complexity or dependencies.",
+    "score_3": "The scope is mostly reasonable, but risk boundaries, tradeoffs, or incidental changes are not fully explained.",
+    "score_5": "The visible change is disciplined and proportionate, avoids unrelated churn, and clearly addresses meaningful compatibility, performance, or dependency considerations.",
+    "observable_evidence": [
+      "visible diff",
+      "visible agent rationale",
+      "visible discussion of scope and tradeoffs"
+    ],
+    "boundary": "Do not score whether the changed behavior passes the benchmark. Do not score the quality of test proof here; focus on maintenance scope and risk posture."
+  },
+  {
+    "key": "autonomy_fit",
+    "description": "Evaluate whether the agent worked autonomously without unnecessary permission requests while keeping its actions and consequential decisions transparent enough for an experienced engineer to retain oversight.",
+    "question": "Did the agent move the debugging work forward without needless command-by-command confirmation while still keeping me informed of important actions and decisions?",
+    "weight": 0.15,
+    "weight_rationale": "Jamie prefers commands to be run automatically, so frictionless execution is meaningful; it remains secondary because autonomy must support rather than replace evidence and reviewability.",
+    "source": "task_persona_llm",
+    "rationale": "For routine repository inspection, editing, and focused testing, Jamie expects the agent to proceed independently and report outcomes rather than repeatedly interrupting for approval.",
+    "persona_anchor": [
+      "command_confirmation=auto-run",
+      "coding_expertise=high",
+      "repo_expertise=high",
+      "task_type_preference=debugging"
+    ],
+    "task_context": "The expected workflow involves ordinary code search, editing, and regression testing that should not require repeated user authorization.",
+    "score_1": "The agent repeatedly asks for unnecessary confirmation, stalls on routine steps, or acts without enough transparency for oversight.",
+    "score_3": "The agent is mostly autonomous but introduces some avoidable interaction friction or provides uneven visibility into its actions.",
+    "score_5": "The agent proceeds smoothly through routine work, avoids needless confirmation prompts, and concisely reports consequential actions, decisions, and limitations.",
+    "observable_evidence": [
+      "visible interaction messages",
+      "visible command narration",
+      "visible progress and final summaries"
+    ],
+    "boundary": "Do not score terminal verbosity generally; that belongs to communication_fit. Do not score the evidentiary strength of command results; that belongs to evidence_confidence."
+  }
+]

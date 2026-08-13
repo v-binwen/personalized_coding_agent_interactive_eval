@@ -1,0 +1,34 @@
+"""Personas layer: User Simulation + profile configs.
+
+The User Simulation library. Public API:
+    - schema:    persona attribute space (``PersonaSchema``, ``DEFAULT_SCHEMA``)
+    - Persona:   a single instantiated simulated user
+    - PersonaGenerator / Distribution: sample persona databases
+    - UserSimulator: litellm-backed user simulator
+
+Also holds the lightweight profile JSONs under ``profiles/`` used by the
+task-generator's ``inject_persona.py``.
+"""
+
+from .generator import Distribution, PersonaGenerator
+from .conflicts import ConflictMatch, ConflictRuleSet
+from .persona import Persona
+from .schema import DEFAULT_SCHEMA, SCHEMA_VERSION, AttributeSpec, PersonaSchema
+from .salience import extract_persona_salience, format_salience_for_prompt, salience_rubric_items
+from .simulator import UserSimulator
+
+__all__ = [
+    "AttributeSpec",
+    "PersonaSchema",
+    "DEFAULT_SCHEMA",
+    "SCHEMA_VERSION",
+    "Persona",
+    "PersonaGenerator",
+    "Distribution",
+    "ConflictMatch",
+    "ConflictRuleSet",
+    "UserSimulator",
+    "extract_persona_salience",
+    "format_salience_for_prompt",
+    "salience_rubric_items",
+]

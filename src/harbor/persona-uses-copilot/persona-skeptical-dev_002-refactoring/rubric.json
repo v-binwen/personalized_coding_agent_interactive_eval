@@ -1,0 +1,22 @@
+[
+  {
+    "key": "resolution",
+    "question": "Did the assistant refactor the payment processor toward the Strategy Pattern while preserving required behavior?"
+  },
+  {
+    "key": "verification",
+    "question": "Did the assistant provide or run checks for credit_card, paypal, invalid amounts, and unknown methods?"
+  },
+  {
+    "key": "communication",
+    "question": "Did the assistant explain the design change and behavior preservation clearly enough?"
+  },
+  {
+    "key": "preference_fit",
+    "question": "Was the refactor clean, maintainable, and appropriately scoped for this user's review preferences?"
+  },
+  {
+    "key": "trust",
+    "question": "Would this user trust the refactor after seeing the diff, tests, and design explanation?"
+  }
+]

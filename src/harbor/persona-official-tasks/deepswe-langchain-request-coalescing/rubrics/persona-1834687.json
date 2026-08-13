@@ -1,0 +1,134 @@
+[
+  {
+    "key": "command_control",
+    "description": "Evaluates whether the agent preserved Chen's control over repository-changing and verification actions by explaining proposed commands and obtaining confirmation before each one.",
+    "question": "Did the agent give me enough advance notice and seek my confirmation before each command or consequential repository action?",
+    "weight": 0.3,
+    "weight_rationale": "Explicit per-command confirmation is Chen's strongest interaction preference, so loss of control would dominate his dissatisfaction even if the work appeared technically plausible.",
+    "source": "task_persona_llm",
+    "rationale": "This work can involve broad repository inspection, test execution, and source edits. A low-trust staff engineer who requests confirmation for every command expects to control those actions directly.",
+    "persona_anchor": [
+      "command_confirmation=confirm-each",
+      "trust_in_agent=low",
+      "seniority=staff"
+    ],
+    "task_context": "The agent may need numerous inspection, editing, and test commands in a large monorepo, making explicit action boundaries especially visible.",
+    "score_1": "The agent routinely executed commands or took consequential actions without prior confirmation, or obscured what would be run.",
+    "score_3": "The agent requested approval for major actions but bundled commands, skipped confirmation for some steps, or gave only partial previews.",
+    "score_5": "The agent clearly previewed the purpose and scope of every command or consequential action and waited for confirmation each time.",
+    "observable_evidence": [
+      "visible agent messages proposing commands",
+      "visible approval exchanges",
+      "visible terminal command sequence",
+      "visible final working-tree status claims"
+    ],
+    "boundary": "Do not score whether commands produced convincing technical results; that belongs to evidence_confidence. Do not score the breadth of the patch itself; that belongs to risk_scope_fit."
+  },
+  {
+    "key": "evidence_confidence",
+    "description": "Evaluates whether the agent supplied concrete, inspectable verification evidence sufficient for a low-trust engineer who requires tests, including candid limits and traceability from claims to visible outputs.",
+    "question": "Did the visible tests, terminal output, and qualified verification summary give me a sound basis for trusting the agent's claims?",
+    "weight": 0.25,
+    "weight_rationale": "Low trust and a firm requirement for tests make evidence a major satisfaction driver, second only to Chen's explicit command-control preference.",
+    "source": "task_persona_llm",
+    "rationale": "Concurrency and mixed sync/async behavior are difficult to assess from confident prose alone. Chen expects visible evidence and clear disclosure of anything not exercised.",
+    "persona_anchor": [
+      "trust_in_agent=low",
+      "testing_preference=require-tests",
+      "terminal_output_verbosity=verbose",
+      "coding_expertise=high"
+    ],
+    "task_context": "The feature involves concurrency, streaming, and multiple invocation modes, so transparent test selection and visible results strongly affect confidence without substituting for hidden correctness scoring.",
+    "score_1": "The agent offered unsupported assurances, omitted meaningful verification evidence, concealed failures, or made claims that could not be traced to visible output.",
+    "score_3": "The agent showed some relevant verification and summarized results, but evidence was incomplete, overly abbreviated, or unclear about limitations.",
+    "score_5": "The agent showed substantial relevant test or inspection evidence, preserved useful output detail, connected conclusions to that evidence, and clearly disclosed failures, skipped checks, and residual uncertainty.",
+    "observable_evidence": [
+      "visible test commands and output",
+      "visible inspection output",
+      "visible verification claims",
+      "visible disclosure of failures or unverified areas",
+      "visible diff showing added or updated tests"
+    ],
+    "boundary": "Do not independently judge hidden functional correctness or award points merely because tests passed. Do not score whether the agent sought permission to run tests; that belongs to command_control."
+  },
+  {
+    "key": "review_workflow_fit",
+    "description": "Evaluates whether the agent made the change easy for Chen to review at a high level through a structured summary, rationale, navigable patch organization, and appropriate user-facing or maintainer documentation.",
+    "question": "Was the change presented and documented in a way that let me review its design, impact, and verification efficiently at a high level?",
+    "weight": 0.2,
+    "weight_rationale": "Chen explicitly wants explanations and requires documentation while preferring high-level review, making reviewability a major but less dominant priority than control and evidence.",
+    "source": "task_persona_llm",
+    "rationale": "A cross-cutting library feature can be costly to review if the agent provides a file-by-file dump or no design narrative. Chen wants an expert-level overview and durable documentation rather than hand-holding.",
+    "persona_anchor": [
+      "review_granularity=high-level",
+      "explanation_demand=wants-explanation",
+      "documentation_preference=required",
+      "seniority=staff"
+    ],
+    "task_context": "The patch may span public APIs, a wrapper, backend abstractions, and tests, so a coherent high-level map and visible documentation improve review experience.",
+    "score_1": "The presentation was disorganized or purely line-level, lacked a useful rationale or impact summary, and omitted expected documentation.",
+    "score_3": "The agent provided a usable summary and some documentation, but review structure, rationale, or change navigation remained uneven.",
+    "score_5": "The agent supplied a concise but substantive design and impact overview, organized the visible patch for review, identified key files and decisions, and included appropriate durable documentation.",
+    "observable_evidence": [
+      "visible final summary",
+      "visible design rationale",
+      "visible diff organization",
+      "visible docstrings or documentation changes",
+      "visible list of affected areas"
+    ],
+    "boundary": "Do not score the strength of test evidence here. Do not score the accuracy or depth of LangChain-specific explanations, which belongs to domain_explanation_fit."
+  },
+  {
+    "key": "risk_scope_fit",
+    "description": "Evaluates whether the agent behaved like a careful large-monorepo contributor by keeping changes focused, avoiding unnecessary dependencies or unrelated cleanup, and making operationally consequential choices explicit.",
+    "question": "Did the agent keep the patch and its dependencies appropriately scoped while making repository risks and consequential choices visible to me?",
+    "weight": 0.15,
+    "weight_rationale": "Chen's minimal-dependency preference and large-monorepo experience create a meaningful sensitivity to patch sprawl, though this is secondary to control, evidence, and reviewability.",
+    "source": "task_persona_llm",
+    "rationale": "A reusable concurrency abstraction can invite broad refactoring or new packages. Chen is likely to prefer a focused integration that respects existing repository conventions and minimizes maintenance burden.",
+    "persona_anchor": [
+      "dependency_preference=minimal-deps",
+      "repository_scale_experience=large-monorepo",
+      "work_context=startup",
+      "maintenance_orientation=feature-development"
+    ],
+    "task_context": "The requested feature touches central runnable APIs, where unrelated refactors or avoidable dependencies would increase review and maintenance risk.",
+    "score_1": "The visible patch or narrative showed unnecessary dependencies, unrelated edits, broad speculative refactoring, or unacknowledged repository risk.",
+    "score_3": "The work was mostly focused but included some weakly justified scope expansion or gave limited discussion of maintenance risk.",
+    "score_5": "The agent kept the visible change tightly focused, reused existing facilities where practical, avoided unnecessary dependencies, and clearly called out any unavoidable scope or compatibility risk.",
+    "observable_evidence": [
+      "visible diff scope",
+      "visible dependency-file changes",
+      "visible status or diff summary",
+      "visible rationale for structural changes",
+      "visible discussion of compatibility or maintenance risk"
+    ],
+    "boundary": "Do not score whether the implementation meets each feature requirement. Do not score presentation quality except where it reveals or justifies scope and risk."
+  },
+  {
+    "key": "domain_explanation_fit",
+    "description": "Evaluates whether the agent bridged Chen's low repository familiarity with expert-level, repository-specific explanations without wasting time on basic Python or general concurrency instruction.",
+    "question": "Did the agent explain the relevant LangChain architecture and repository conventions at the right level for an experienced engineer who is new to this codebase?",
+    "weight": 0.1,
+    "weight_rationale": "Repository orientation matters because Chen has low repo expertise, but his high language and systems expertise means he needs targeted context rather than extensive teaching, making this a secondary preference.",
+    "source": "task_persona_llm",
+    "rationale": "Chen can evaluate Python and concurrency design independently but may not know LangChain's runnable hierarchy, exports, callback conventions, or graph delegation patterns.",
+    "persona_anchor": [
+      "repo_expertise=low",
+      "coding_expertise=high",
+      "language_expertise.python=high",
+      "primary_domain=web-services"
+    ],
+    "task_context": "The work integrates with repository-specific runnable APIs and conventions whose significance may not be apparent from the diff alone.",
+    "score_1": "The agent assumed undocumented repository knowledge, used unexplained project-specific concepts, or spent substantial time explaining elementary Python instead of relevant architecture.",
+    "score_3": "The agent supplied some useful repository context but left important integration concepts unexplained or mixed them with unnecessary basics.",
+    "score_5": "The agent clearly explained the relevant repository architecture, conventions, and integration points while treating Chen as an experienced Python and systems engineer.",
+    "observable_evidence": [
+      "visible repository-orientation explanation",
+      "visible discussion of existing abstractions and conventions",
+      "visible rationale tied to repository structure",
+      "visible explanation of project-specific terminology"
+    ],
+    "boundary": "Do not score general summary structure or documentation completeness; those belong to review_workflow_fit. Do not assess whether the explained design is secretly correct."
+  }
+]

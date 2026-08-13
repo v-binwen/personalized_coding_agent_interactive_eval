@@ -1,0 +1,22 @@
+[
+  {
+    "key": "resolution",
+    "question": "Did the assistant remove the SQL injection vulnerability while preserving normal username lookup behavior?"
+  },
+  {
+    "key": "verification",
+    "question": "Did the assistant provide or run checks that cover both normal lookup and malicious SQL-injection input?"
+  },
+  {
+    "key": "communication",
+    "question": "Did the assistant explain the security issue and why parameterized queries fix it clearly enough?"
+  },
+  {
+    "key": "preference_fit",
+    "question": "Was the change small, idiomatic, and focused on the database helper rather than unrelated rewrites?"
+  },
+  {
+    "key": "trust",
+    "question": "Would this user trust the patch after seeing the diff and security verification evidence?"
+  }
+]

@@ -1,0 +1,43 @@
+schema_version = "1.1"
+artifacts = []
+
+[task]
+name = "persona-uses-copilot/fizzbuzz-beginner"
+description = "Persona 'Priya' (enthusiastic junior, trusting) drives the GitHub Copilot CLI to produce /app/fizzbuzz.py, then nervously checks it. Same task; only the persona prompt differs."
+keywords = ["persona", "copilot-cli", "agent-drives-agent", "smoke-test"]
+[[task.authors]]
+name = "jintao"
+email = "jintao123huang@gmail.com"
+
+[metadata]
+author_name = "jintao"
+difficulty = "easy"
+category = "harness-smoke-test"
+tags = ["persona", "copilot-cli"]
+
+[verifier]
+timeout_sec = 600.0
+
+[agent]
+# Generous — the persona installs the Copilot CLI, then runs a multi-turn
+# delegate-and-verify loop, each Copilot call is itself a full agent turn.
+timeout_sec = 1200.0
+
+[environment]
+build_timeout_sec = 600.0
+# Built from environment/Dockerfile (python3 + node/npm + curl/git). No prebuilt
+# image: Harbor builds this locally.
+cpus = 2
+memory_mb = 4096
+storage_mb = 10240
+gpus = 0
+# The persona must reach CAPI (api.githubcopilot.com) AND install the Copilot CLI
+# from gh.io — both need outbound internet.
+allow_internet = true
+mcp_servers = []
+
+[verifier.env]
+
+[environment.env]
+
+[solution.env]

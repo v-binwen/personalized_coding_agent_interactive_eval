@@ -1,0 +1,22 @@
+# CAPI-Verified Task-Persona Matches
+
+- Tasks verified: `10`
+- Tasks with at least one match: `9`
+- Tasks with no acceptable persona: `1`
+- Model: `responses:gpt-5.6-sol`
+- Recall file: `paper_material/task_persona_pair_recall_newcriteria_swebench10_top20_p5000.json`
+
+## Sample Results
+
+| Task | Match count | Top verified personas |
+|---|---:|---|
+| `django__django-11790` | 2 | `persona-38004` (strong): A staff full-stack engineer working in security within the Python web ecosystem could naturally diagnose and fix a Django authentication form rendering regression.; `persona-90187` (strong): A product-team full-stack engineer in Python web and security could encounter this regression while implementing or maintaining application authentication. |
+| `django__django-13741` | 2 | `persona-38004` (strong): A staff full-stack engineer working in Python web security could naturally diagnose and fix unsafe Django authentication-form behavior.; `persona-90187` (plausible): A product-team full-stack engineer in the Python web security domain could encounter this issue while customizing Django's User model and forms. |
+| `django__django-16502` | 3 | `persona-06663` (strong): A full-stack software engineer working on Python web services could naturally diagnose HTTP compliance problems in Django's development server.; `persona-53801` (plausible): A senior full-stack engineer in web services would plausibly recognize and investigate incorrect HTTP HEAD response handling.; `persona-101411` (plausible): An open-source full-stack contributor focused on Python web services could realistically be assigned this Django framework regression. |
+| `django__django-13109` | 2 | `persona-97965` (strong): A full-stack software engineer on a Python web product team could naturally debug Django model and form validation behavior.; `persona-06663` (plausible): A full-stack engineer working on Python web services could encounter and investigate this Django ORM manager-selection defect. |
+| `django__django-14534` | 3 | `persona-06663` (strong): A full-stack software engineer working on Python web services could naturally debug Django form widget IDs and label rendering.; `persona-101411` (plausible): An open-source full-stack contributor in the Python web domain could reasonably be assigned this Django forms bug.; `persona-114228` (plausible): An open-source full-stack programmer focused on web services could encounter and contribute a fix for this Django widget internals issue. |
+| `django__django-14608` | 4 | `persona-06663` (plausible): A full-stack software engineer working on Python web services could encounter inconsistent Django FormSet error rendering.; `persona-101411` (plausible): A Python-web student contributing in an open-source context could naturally work on a focused Django rendering and documentation issue.; `persona-53801` (plausible): A senior full-stack web-services engineer could identify and fix this framework-level limitation while building custom form error rendering. |
+| `sympy__sympy-21930` | 0 | No match: None of the candidates has a concrete symbolic-mathematics, scientific-computing, quantum-physics, or mathematical-library role that would realistically expose them to SymPy second-quantization printer internals. |
+| `django__django-15525` | 4 | `persona-19436` (strong): A senior software engineer working on Python web services could realistically debug Django ORM serialization and multi-database behavior.; `persona-40458` (plausible): A software engineer on a Python web product team could encounter this bug while maintaining Django fixtures across multiple databases.; `persona-18312` (plausible): An open-source QA engineer focused on Python web services could own reproduction and regression coverage for this Django serializer defect. |
+| `django__django-16612` | 2 | `persona-22518` (strong): An open-source backend programmer focused on Python web services could naturally investigate and patch Django admin redirect behavior.; `persona-06663` (plausible): A full-stack software engineer working with Python web services could encounter this bug in a Django-based application and be assigned to diagnose it. |
+| `django__django-11206` | 2 | `persona-22518` (strong): An open-source backend programmer focused on Python web services could naturally debug and patch Django’s number-formatting internals.; `persona-06663` (plausible): A full-stack software engineer working on Python web services could encounter this incorrect numeric display through a Django application. |

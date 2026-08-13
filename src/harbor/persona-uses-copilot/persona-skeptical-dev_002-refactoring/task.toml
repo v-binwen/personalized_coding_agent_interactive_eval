@@ -1,0 +1,11 @@
+schema_version = "1.0"
+name = "persona-skeptical-dev_002-refactoring"
+description = "Refactor a nested payment processing conditional function to inject the Strategy Pattern."
+version = "1.0"
+image = "dynamic-env-refactoring"
+
+[env]
+PYTHONPATH = "/app"
+
+[verification]
+command = "/tests/test.sh"

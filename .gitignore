@@ -1,0 +1,52 @@
+# Python caches and test output
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Virtual environments and local configuration
+.venv/
+venv/
+env/
+.env
+.env.*
+!.env.example
+
+# Editors and operating systems
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Generated coding-task repositories and temporary workspaces
+/task/
+/tmp/
+/issues/
+
+# Evaluation runs, Harbor artifacts, and generated visualizations
+/data/jobs/
+/data/jobs-archive/
+/data/viz/
+/data/dashboard.html
+/test-harbor/jobs/
+/artifacts/
+
+# Runtime logs and reports generated during local experiments
+/logs/
+*.log
+
+# Restricted telemetry and local inference artifacts
+/data/user_telemetry/exports/
+/data/user_telemetry/persona_inference/
+/data/user_telemetry/**/__pycache__/
+/data/user_telemetry/*.ipynb
+
+# Large regenerable persona populations and temporary reports
+/persona/examples/personas_10000.json
+/persona/datasets/candidates/
+/persona_benchmark/TEMP_STATUS.md

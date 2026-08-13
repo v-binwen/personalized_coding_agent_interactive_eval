@@ -1,0 +1,68 @@
+{
+  "benchmark_version": "persona-coding-agent-v1-smoke",
+  "persona_dataset": {
+    "path": "persona/datasets/benchmark/personas_v1_core_001.json",
+    "dataset_version": "core-001",
+    "split": "development",
+    "persona_ids": [
+      "persona-core-0001",
+      "persona-core-0002",
+      "persona-core-0003",
+      "persona-core-0004"
+    ]
+  },
+  "task_dataset": {
+    "version": "smoke-001",
+    "split": "development",
+    "task_ids": [
+      "B1-codebase-qa-001",
+      "A1-feature-001",
+      "C2-planted-bug-001",
+      "F1-unit-tests-001"
+    ]
+  },
+  "pairing": {
+    "strategy": "full-cross-product",
+    "repetitions": 1,
+    "seeds": [0]
+  },
+  "user_simulator": {
+    "adapter": "src.personas.simulator.UserSimulator",
+    "model": "REPLACE_WITH_SIMULATOR_MODEL",
+    "persona_strategy": "structured",
+    "scenario": "terminal",
+    "temperature": 0.4
+  },
+  "coding_agent": {
+    "adapter": "REPLACE_WITH_CODING_AGENT_ADAPTER",
+    "version": "REPLACE_WITH_PINNED_VERSION",
+    "model": "REPLACE_WITH_AGENT_MODEL"
+  },
+  "interaction": {
+    "max_user_turns": 12,
+    "max_wall_clock_seconds": 1800,
+    "stop_token": "[DONE]",
+    "termination_reasons": [
+      "user_satisfied",
+      "user_abandoned",
+      "turn_limit",
+      "agent_failure",
+      "environment_failure",
+      "safety_stop"
+    ]
+  },
+  "evaluators": [
+    "task_tests",
+    "task_rubric",
+    "persona_adherence",
+    "interaction_quality",
+    "efficiency",
+    "safety"
+  ],
+  "output": {
+    "root": "data/jobs/persona-coding-agent-v1-smoke",
+    "save_trajectory": true,
+    "save_final_workspace_diff": true,
+    "save_test_results": true
+  }
+}

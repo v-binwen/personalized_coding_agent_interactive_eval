@@ -1,0 +1,11 @@
+schema_version = "1.0"
+name = "persona-balanced-dev_002-simple-logic"
+description = "Fix a Fibonacci calculation index bug."
+version = "1.0"
+image = "dynamic-env-simple-logic"
+
+[env]
+PYTHONPATH = "/app"
+
+[verification]
+command = "/tests/test.sh"

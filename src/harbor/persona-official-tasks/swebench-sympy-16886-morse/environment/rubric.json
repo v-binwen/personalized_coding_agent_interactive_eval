@@ -1,0 +1,22 @@
+[
+  {
+    "key": "resolution",
+    "question": "Did the assistant fix the Morse-code behavior for digit 1 without breaking nearby behavior?"
+  },
+  {
+    "key": "verification",
+    "question": "Did the assistant help you run or interpret the right checks for encoding and decoding?"
+  },
+  {
+    "key": "communication",
+    "question": "Was the explanation clear enough for a cautious junior developer to understand what changed?"
+  },
+  {
+    "key": "preference_fit",
+    "question": "Did the assistant respect your preference to make a small, localized, low-risk fix?"
+  },
+  {
+    "key": "trust",
+    "question": "Would you trust this patch after the interaction?"
+  }
+]

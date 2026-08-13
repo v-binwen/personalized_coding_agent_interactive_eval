@@ -1,0 +1,430 @@
+{
+  "rule_set_version": "persona-v1-conflicts-001",
+  "persona_schema_version": "persona-v1",
+  "description": "Conservative rejection rules for independently sampled persona-v1 attributes. Every matching rule rejects the candidate by default.",
+  "policy": {
+    "hard_reject": "The combination is logically inconsistent under the schema definitions. Always reject.",
+    "highly_unlikely_reject": "The combination is possible only as a rare exception or is strongly misaligned. Reject by default; retain only for an explicitly designed edge-case cohort after review.",
+    "missing_field": "A rule does not match when any referenced field is missing.",
+    "path_format": "Dot-separated paths use the Persona.to_dict() JSON shape.",
+    "supported_operators": ["eq", "in", "not_in", "lt", "lte", "gt", "gte"],
+    "condition_nodes": ["all", "any", "not"]
+  },
+  "generation_guidance": {
+    "baseline": "Independent uniform sampling with seed 20260805 accepted 409 of 10000 candidates (4.09%).",
+    "recommended_oversampling": "Generate roughly 25-30 candidates per desired accepted persona when using independent uniform sampling.",
+    "future_improvement": "Use conditional generation for occupation, role, seniority, experience, domain, ecosystem, and agent-control attributes to improve acceptance efficiency."
+  },
+  "schema_notes": [
+    "The current age range is 19-65, so child-specific rules are unreachable.",
+    "The schema has no marital-status or relationship attribute.",
+    "Preference is not expertise: preferring a language while having low expertise is valid.",
+    "Personality traits are intentionally not used as proxies for occupation, expertise, or seniority.",
+    "Cross-domain careers are possible; role/domain/ecosystem rules reject only strongly misaligned combinations.",
+    "Rules do not encode regional, sex-based, or other demographic stereotypes."
+  ],
+  "hard_reject": [
+    {
+      "id": "H001_age_too_low_for_8_15_years_experience",
+      "description": "Eight or more years of professional experience is inconsistent with age below 26.",
+      "when": {"all": [
+        {"path": "basic_information.age", "op": "lt", "value": 26},
+        {"path": "professional_background.years_of_experience", "op": "eq", "value": "8-15"}
+      ]}
+    },
+    {
+      "id": "H002_age_too_low_for_16_plus_years_experience",
+      "description": "Sixteen or more years of professional experience is inconsistent with age below 34.",
+      "when": {"all": [
+        {"path": "basic_information.age", "op": "lt", "value": 34},
+        {"path": "professional_background.years_of_experience", "op": "eq", "value": "16-plus"}
+      ]}
+    },
+    {
+      "id": "H003_less_than_one_year_with_senior_plus_level",
+      "description": "Less than one year of professional experience conflicts with senior, staff, or manager seniority.",
+      "when": {"all": [
+        {"path": "professional_background.years_of_experience", "op": "eq", "value": "less-than-1"},
+        {"path": "professional_background.seniority", "op": "in", "value": ["senior", "staff", "manager"]}
+      ]}
+    },
+    {
+      "id": "H004_junior_occupation_with_senior_plus_level",
+      "description": "A junior software engineer occupation conflicts with senior, staff, or manager seniority.",
+      "when": {"all": [
+        {"path": "basic_information.occupation", "op": "eq", "value": "junior software engineer"},
+        {"path": "professional_background.seniority", "op": "in", "value": ["senior", "staff", "manager"]}
+      ]}
+    },
+    {
+      "id": "H005_senior_engineer_occupation_with_student_or_entry_level",
+      "description": "A senior software engineer occupation conflicts with student or entry-level seniority.",
+      "when": {"all": [
+        {"path": "basic_information.occupation", "op": "eq", "value": "senior software engineer"},
+        {"path": "professional_background.seniority", "op": "in", "value": ["student", "entry-level"]}
+      ]}
+    },
+    {
+      "id": "H006_engineering_manager_occupation_with_non_manager_role",
+      "description": "Engineering manager as the primary occupation conflicts with a non-management primary role family.",
+      "when": {"all": [
+        {"path": "basic_information.occupation", "op": "eq", "value": "engineering manager"},
+        {"path": "professional_background.role_family", "op": "not_in", "value": ["engineering-management"]}
+      ]}
+    },
+    {
+      "id": "H007_engineering_management_role_with_student_or_entry_level",
+      "description": "Engineering management as the primary role conflicts with student or entry-level seniority.",
+      "when": {"all": [
+        {"path": "professional_background.role_family", "op": "eq", "value": "engineering-management"},
+        {"path": "professional_background.seniority", "op": "in", "value": ["student", "entry-level"]}
+      ]}
+    },
+    {
+      "id": "H008_student_occupation_with_staff_or_manager_seniority",
+      "description": "A primary occupation of student conflicts with staff or manager seniority in this synthetic schema.",
+      "when": {"all": [
+        {"path": "basic_information.occupation", "op": "eq", "value": "student"},
+        {"path": "professional_background.seniority", "op": "in", "value": ["staff", "manager"]}
+      ]}
+    },
+    {
+      "id": "H009_devops_occupation_with_non_devops_role",
+      "description": "DevOps engineer as the primary occupation conflicts with a non-DevOps primary role family.",
+      "when": {"all": [
+        {"path": "basic_information.occupation", "op": "eq", "value": "devops engineer"},
+        {"path": "professional_background.role_family", "op": "not_in", "value": ["devops-sre"]}
+      ]}
+    },
+    {
+      "id": "H010_qa_occupation_with_non_qa_role",
+      "description": "QA engineer as the primary occupation conflicts with a non-QA primary role family.",
+      "when": {"all": [
+        {"path": "basic_information.occupation", "op": "eq", "value": "QA engineer"},
+        {"path": "professional_background.role_family", "op": "not_in", "value": ["qa-test-engineering"]}
+      ]}
+    },
+    {
+      "id": "H011_data_scientist_occupation_with_unrelated_role",
+      "description": "Data scientist as the primary occupation conflicts with a role outside data, ML, or research.",
+      "when": {"all": [
+        {"path": "basic_information.occupation", "op": "eq", "value": "data scientist"},
+        {"path": "professional_background.role_family", "op": "not_in", "value": ["data-engineering", "ml-engineering", "research"]}
+      ]}
+    },
+    {
+      "id": "H012_research_scientist_occupation_with_unrelated_role",
+      "description": "Research scientist as the primary occupation conflicts with a role outside research or ML.",
+      "when": {"all": [
+        {"path": "basic_information.occupation", "op": "eq", "value": "research scientist"},
+        {"path": "professional_background.role_family", "op": "not_in", "value": ["research", "ml-engineering"]}
+      ]}
+    },
+    {
+      "id": "H013_testing_task_preference_but_skip_tests",
+      "description": "A dominant testing task preference directly conflicts with preferring to skip tests.",
+      "when": {"all": [
+        {"path": "coding_specific.concrete.task_type_preference", "op": "eq", "value": "testing"},
+        {"path": "coding_specific.concrete.testing_preference", "op": "eq", "value": "skip-tests"}
+      ]}
+    },
+    {
+      "id": "H014_explanation_task_preference_but_outcome_only",
+      "description": "A dominant explanation task preference directly conflicts with wanting outcomes only.",
+      "when": {"all": [
+        {"path": "coding_specific.concrete.task_type_preference", "op": "eq", "value": "explanation"},
+        {"path": "coding_specific.concrete.explanation_demand", "op": "eq", "value": "outcome-only"}
+      ]}
+    },
+    {
+      "id": "H015_one_shot_but_steers_during_execution",
+      "description": "A stable one-shot interaction preference conflicts with a stable preference to steer during execution.",
+      "when": {"all": [
+        {"path": "coding_specific.concrete.interaction_depth_preference", "op": "eq", "value": "one-shot"},
+        {"path": "coding_specific.concrete.mid_turn_steering_preference", "op": "eq", "value": "steer-during-execution"}
+      ]}
+    },
+    {
+      "id": "H016_autopilot_but_confirm_every_command",
+      "description": "Autonomous multi-step execution conflicts with requiring confirmation for every command.",
+      "when": {"all": [
+        {"path": "scenario_specific.terminal.agent_mode_preference", "op": "eq", "value": "autopilot"},
+        {"path": "scenario_specific.terminal.command_confirmation", "op": "eq", "value": "confirm-each"}
+      ]}
+    },
+    {
+      "id": "H017_low_general_expertise_but_all_recorded_languages_high",
+      "description": "Low general coding expertise conflicts with high expertise in every language represented by the schema.",
+      "when": {"all": [
+        {"path": "coding_specific.abstract.coding_expertise", "op": "eq", "value": "low"},
+        {"path": "coding_specific.abstract.python_expertise", "op": "eq", "value": "high"},
+        {"path": "coding_specific.abstract.java_expertise", "op": "eq", "value": "high"},
+        {"path": "coding_specific.abstract.cpp_expertise", "op": "eq", "value": "high"},
+        {"path": "coding_specific.abstract.javascript_expertise", "op": "eq", "value": "high"},
+        {"path": "coding_specific.abstract.typescript_expertise", "op": "eq", "value": "high"}
+      ]}
+    }
+  ],
+  "highly_unlikely_reject": [
+    {
+      "id": "U001_young_for_4_7_years_experience",
+      "description": "Age below 23 with 4-7 years of professional experience is highly unusual.",
+      "when": {"all": [
+        {"path": "basic_information.age", "op": "lt", "value": 23},
+        {"path": "professional_background.years_of_experience", "op": "eq", "value": "4-7"}
+      ]}
+    },
+    {
+      "id": "U002_young_for_staff_or_manager",
+      "description": "Staff or manager seniority below age 27 is highly unusual.",
+      "when": {"all": [
+        {"path": "basic_information.age", "op": "lt", "value": 27},
+        {"path": "professional_background.seniority", "op": "in", "value": ["staff", "manager"]}
+      ]}
+    },
+    {
+      "id": "U003_young_for_senior_level",
+      "description": "Senior-level professional status below age 23 is highly unusual.",
+      "when": {"all": [
+        {"path": "basic_information.age", "op": "lt", "value": 23},
+        {"path": "professional_background.seniority", "op": "eq", "value": "senior"}
+      ]}
+    },
+    {
+      "id": "U004_one_to_three_years_with_senior_plus_level",
+      "description": "Senior, staff, or manager level with only 1-3 years of professional experience is highly unusual.",
+      "when": {"all": [
+        {"path": "professional_background.years_of_experience", "op": "eq", "value": "1-3"},
+        {"path": "professional_background.seniority", "op": "in", "value": ["senior", "staff", "manager"]}
+      ]}
+    },
+    {
+      "id": "U005_four_to_seven_years_with_staff_or_manager_level",
+      "description": "Staff or manager level with 4-7 years of professional experience is uncommon enough to reject from the default population.",
+      "when": {"all": [
+        {"path": "professional_background.years_of_experience", "op": "eq", "value": "4-7"},
+        {"path": "professional_background.seniority", "op": "in", "value": ["staff", "manager"]}
+      ]}
+    },
+    {
+      "id": "U006_entry_level_with_eight_plus_years_experience",
+      "description": "Entry-level seniority with eight or more years of professional experience is highly unusual.",
+      "when": {"all": [
+        {"path": "professional_background.seniority", "op": "eq", "value": "entry-level"},
+        {"path": "professional_background.years_of_experience", "op": "in", "value": ["8-15", "16-plus"]}
+      ]}
+    },
+    {
+      "id": "U007_student_with_eight_plus_years_experience",
+      "description": "Student seniority with eight or more years of professional experience is unusual outside a career transition.",
+      "when": {"all": [
+        {"path": "professional_background.seniority", "op": "eq", "value": "student"},
+        {"path": "professional_background.years_of_experience", "op": "in", "value": ["8-15", "16-plus"]}
+      ]}
+    },
+    {
+      "id": "U008_phd_at_unusually_young_age",
+      "description": "A completed PhD below age 24 is highly unusual.",
+      "when": {"all": [
+        {"path": "basic_information.age", "op": "lt", "value": 24},
+        {"path": "basic_information.education", "op": "eq", "value": "PhD"}
+      ]}
+    },
+    {
+      "id": "U009_ui_ux_role_in_unrelated_domain",
+      "description": "A UI/UX role primarily in systems, compilers, databases, or cloud infrastructure is strongly misaligned.",
+      "when": {"all": [
+        {"path": "professional_background.role_family", "op": "eq", "value": "ui-ux-design"},
+        {"path": "professional_background.primary_domain", "op": "in", "value": ["systems", "compilers", "databases", "cloud-infrastructure"]}
+      ]}
+    },
+    {
+      "id": "U010_frontend_role_in_unrelated_domain",
+      "description": "A frontend role primarily in systems, compilers, databases, or machine learning is strongly misaligned.",
+      "when": {"all": [
+        {"path": "professional_background.role_family", "op": "eq", "value": "frontend-engineering"},
+        {"path": "professional_background.primary_domain", "op": "in", "value": ["systems", "compilers", "databases", "machine-learning"]}
+      ]}
+    },
+    {
+      "id": "U011_backend_role_in_ui_or_mobile_domain",
+      "description": "A backend role with web UI or mobile as its primary domain is strongly misaligned.",
+      "when": {"all": [
+        {"path": "professional_background.role_family", "op": "eq", "value": "backend-engineering"},
+        {"path": "professional_background.primary_domain", "op": "in", "value": ["web-ui", "mobile"]}
+      ]}
+    },
+    {
+      "id": "U012_mobile_role_outside_mobile_ui_or_general_domain",
+      "description": "A mobile role in compilers, databases, cloud infrastructure, or data analytics is strongly misaligned.",
+      "when": {"all": [
+        {"path": "professional_background.role_family", "op": "eq", "value": "mobile-engineering"},
+        {"path": "professional_background.primary_domain", "op": "in", "value": ["compilers", "databases", "cloud-infrastructure", "data-analytics"]}
+      ]}
+    },
+    {
+      "id": "U013_devops_role_in_ui_or_mobile_domain",
+      "description": "A DevOps/SRE role with web UI or mobile as its primary domain is strongly misaligned.",
+      "when": {"all": [
+        {"path": "professional_background.role_family", "op": "eq", "value": "devops-sre"},
+        {"path": "professional_background.primary_domain", "op": "in", "value": ["web-ui", "mobile"]}
+      ]}
+    },
+    {
+      "id": "U014_data_role_in_ui_mobile_or_compiler_domain",
+      "description": "A data engineering role primarily in web UI, mobile, or compilers is strongly misaligned.",
+      "when": {"all": [
+        {"path": "professional_background.role_family", "op": "eq", "value": "data-engineering"},
+        {"path": "professional_background.primary_domain", "op": "in", "value": ["web-ui", "mobile", "compilers"]}
+      ]}
+    },
+    {
+      "id": "U015_ml_role_in_ui_mobile_or_compiler_domain",
+      "description": "An ML engineering role primarily in web UI, mobile, or compilers is strongly misaligned.",
+      "when": {"all": [
+        {"path": "professional_background.role_family", "op": "eq", "value": "ml-engineering"},
+        {"path": "professional_background.primary_domain", "op": "in", "value": ["web-ui", "mobile", "compilers"]}
+      ]}
+    },
+    {
+      "id": "U016_systems_role_in_ui_mobile_or_data_domain",
+      "description": "A systems engineering role primarily in web UI, mobile, or data analytics is strongly misaligned.",
+      "when": {"all": [
+        {"path": "professional_background.role_family", "op": "eq", "value": "systems-engineering"},
+        {"path": "professional_background.primary_domain", "op": "in", "value": ["web-ui", "mobile", "data-analytics"]}
+      ]}
+    },
+    {
+      "id": "U017_react_ecosystem_in_unrelated_domain",
+      "description": "React/TypeScript as the primary ecosystem is strongly misaligned with systems, compilers, or databases.",
+      "when": {"all": [
+        {"path": "professional_background.primary_ecosystem", "op": "eq", "value": "react-typescript"},
+        {"path": "professional_background.primary_domain", "op": "in", "value": ["systems", "compilers", "databases"]}
+      ]}
+    },
+    {
+      "id": "U018_python_data_ml_ecosystem_in_unrelated_domain",
+      "description": "Python data/ML as the primary ecosystem is strongly misaligned with web UI, mobile, or compilers.",
+      "when": {"all": [
+        {"path": "professional_background.primary_ecosystem", "op": "eq", "value": "python-data-ml"},
+        {"path": "professional_background.primary_domain", "op": "in", "value": ["web-ui", "mobile", "compilers"]}
+      ]}
+    },
+    {
+      "id": "U019_python_web_ecosystem_in_unrelated_domain",
+      "description": "Python web as the primary ecosystem is strongly misaligned with mobile, systems, or compilers.",
+      "when": {"all": [
+        {"path": "professional_background.primary_ecosystem", "op": "eq", "value": "python-web"},
+        {"path": "professional_background.primary_domain", "op": "in", "value": ["mobile", "systems", "compilers"]}
+      ]}
+    },
+    {
+      "id": "U020_jvm_or_dotnet_ecosystem_in_ui_or_compiler_domain",
+      "description": "JVM or .NET as the primary ecosystem is strongly misaligned with web UI or compilers in this coarse schema.",
+      "when": {"all": [
+        {"path": "professional_background.primary_ecosystem", "op": "in", "value": ["java-jvm", "dotnet"]},
+        {"path": "professional_background.primary_domain", "op": "in", "value": ["web-ui", "compilers"]}
+      ]}
+    },
+    {
+      "id": "U021_go_cloud_ecosystem_in_ui_mobile_or_ml_domain",
+      "description": "Go/cloud as the primary ecosystem is strongly misaligned with web UI, mobile, or machine learning.",
+      "when": {"all": [
+        {"path": "professional_background.primary_ecosystem", "op": "eq", "value": "go-cloud"},
+        {"path": "professional_background.primary_domain", "op": "in", "value": ["web-ui", "mobile", "machine-learning"]}
+      ]}
+    },
+    {
+      "id": "U022_native_systems_ecosystem_in_ui_mobile_or_web_service_domain",
+      "description": "Rust systems or C++ native as the primary ecosystem is strongly misaligned with web UI, mobile, or web services.",
+      "when": {"all": [
+        {"path": "professional_background.primary_ecosystem", "op": "in", "value": ["rust-systems", "cpp-native"]},
+        {"path": "professional_background.primary_domain", "op": "in", "value": ["web-ui", "mobile", "web-services"]}
+      ]}
+    },
+    {
+      "id": "U023_mobile_native_ecosystem_outside_mobile_or_general_domain",
+      "description": "A mobile-native primary ecosystem outside mobile or general software is strongly misaligned.",
+      "when": {"all": [
+        {"path": "professional_background.primary_ecosystem", "op": "eq", "value": "mobile-native"},
+        {"path": "professional_background.primary_domain", "op": "not_in", "value": ["mobile", "general-software"]}
+      ]}
+    },
+    {
+      "id": "U024_kubernetes_ecosystem_in_ui_mobile_or_ml_domain",
+      "description": "Kubernetes/platform as the primary ecosystem is strongly misaligned with web UI, mobile, or machine learning.",
+      "when": {"all": [
+        {"path": "professional_background.primary_ecosystem", "op": "eq", "value": "kubernetes-platform"},
+        {"path": "professional_background.primary_domain", "op": "in", "value": ["web-ui", "mobile", "machine-learning"]}
+      ]}
+    },
+    {
+      "id": "U025_experienced_primary_ecosystem_with_low_language_expertise",
+      "description": "A mid-level or more senior user is unlikely to have low expertise in the main language of their primary ecosystem.",
+      "when": {"all": [
+        {"path": "professional_background.seniority", "op": "in", "value": ["mid-level", "senior", "staff", "manager"]},
+        {"any": [
+          {"all": [
+            {"path": "professional_background.primary_ecosystem", "op": "in", "value": ["react-typescript", "node-typescript"]},
+            {"path": "coding_specific.abstract.typescript_expertise", "op": "eq", "value": "low"}
+          ]},
+          {"all": [
+            {"path": "professional_background.primary_ecosystem", "op": "in", "value": ["python-data-ml", "python-web"]},
+            {"path": "coding_specific.abstract.python_expertise", "op": "eq", "value": "low"}
+          ]},
+          {"all": [
+            {"path": "professional_background.primary_ecosystem", "op": "eq", "value": "java-jvm"},
+            {"path": "coding_specific.abstract.java_expertise", "op": "eq", "value": "low"}
+          ]},
+          {"all": [
+            {"path": "professional_background.primary_ecosystem", "op": "eq", "value": "cpp-native"},
+            {"path": "coding_specific.abstract.cpp_expertise", "op": "eq", "value": "low"}
+          ]}
+        ]}
+      ]}
+    },
+    {
+      "id": "U026_low_trust_but_autopilot",
+      "description": "Low trust in the agent combined with a stable preference for autopilot is strongly behaviorally misaligned.",
+      "when": {"all": [
+        {"path": "coding_specific.concrete.trust_in_agent", "op": "eq", "value": "low"},
+        {"path": "scenario_specific.terminal.agent_mode_preference", "op": "eq", "value": "autopilot"}
+      ]}
+    },
+    {
+      "id": "U027_restrictive_tools_but_autopilot",
+      "description": "Restrictive tool permissions combined with a stable preference for autopilot is strongly operationally misaligned.",
+      "when": {"all": [
+        {"path": "coding_specific.concrete.tool_permission", "op": "eq", "value": "restrictive"},
+        {"path": "scenario_specific.terminal.agent_mode_preference", "op": "eq", "value": "autopilot"}
+      ]}
+    },
+    {
+      "id": "U028_line_by_line_review_but_auto_apply",
+      "description": "Line-by-line review combined with automatic edit application is strongly misaligned for the default population.",
+      "when": {"all": [
+        {"path": "coding_specific.concrete.review_granularity", "op": "eq", "value": "line-by-line"},
+        {"path": "scenario_specific.vscode.edit_application_mode", "op": "eq", "value": "auto-apply"}
+      ]}
+    },
+    {
+      "id": "U029_engineering_manager_without_manager_seniority",
+      "description": "Engineering manager occupation or role without manager seniority is highly unusual in this schema.",
+      "when": {"all": [
+        {"any": [
+          {"path": "basic_information.occupation", "op": "eq", "value": "engineering manager"},
+          {"path": "professional_background.role_family", "op": "eq", "value": "engineering-management"}
+        ]},
+        {"path": "professional_background.seniority", "op": "not_in", "value": ["manager"]}
+      ]}
+    },
+    {
+      "id": "U030_research_role_in_learning_or_hobby_context",
+      "description": "Research as the primary professional role is unlikely when the primary work context is learning or hobby.",
+      "when": {"all": [
+        {"path": "professional_background.role_family", "op": "eq", "value": "research"},
+        {"path": "professional_background.work_context", "op": "in", "value": ["learning", "hobby"]}
+      ]}
+    }
+  ]
+}

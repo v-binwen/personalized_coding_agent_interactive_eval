@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Copilot CLI Telemetry Overview</title>
+  <style>
+    :root {
+      --ink: #17201d; --muted: #66706c; --paper: #f4f1e8; --panel: #fffdf7;
+      --line: #d9d4c7; --green: #146b52; --coral: #d85b3f; --gold: #d5a72e;
+      --blue: #297da0; --shadow: 0 12px 30px rgba(31, 44, 38, .08);
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; color: var(--ink); background: var(--paper); font-family: Georgia, "Noto Serif SC", serif; }
+    body::before { content: ""; position: fixed; inset: 0; pointer-events: none; opacity: .32;
+      background-image: radial-gradient(#b8b2a4 0.7px, transparent 0.7px); background-size: 14px 14px; }
+    main { position: relative; width: min(1180px, calc(100% - 32px)); margin: 0 auto; padding: 46px 0 64px; }
+    header { display: grid; grid-template-columns: 1.5fr .7fr; gap: 36px; align-items: end; border-bottom: 2px solid var(--ink); padding-bottom: 24px; }
+    .eyebrow { margin: 0 0 10px; color: var(--green); font: 700 12px/1.2 ui-monospace, monospace; text-transform: uppercase; letter-spacing: 0; }
+    h1 { margin: 0; max-width: 760px; font-size: clamp(38px, 6vw, 74px); line-height: .98; font-weight: 500; letter-spacing: 0; }
+    .lede { margin: 18px 0 0; max-width: 700px; color: var(--muted); font-size: 17px; line-height: 1.65; }
+    .stamp { min-width: 0; color: var(--muted); font: 12px/1.65 ui-monospace, monospace; border-left: 1px solid var(--line); padding-left: 20px; overflow-wrap: anywhere; }
+    .stamp a { display:inline-block; margin-top:10px; padding:7px 9px; border:1px solid var(--green); border-radius:4px; color:var(--green); text-decoration:none; }
+    .cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 24px 0; }
+    .card, .panel { background: rgba(255,253,247,.94); border: 1px solid var(--line); border-radius: 6px; box-shadow: var(--shadow); }
+    .card { min-height: 142px; padding: 18px; display: flex; flex-direction: column; justify-content: space-between; }
+    .card strong { font: 500 clamp(25px, 3.2vw, 42px)/1 Georgia, serif; font-variant-numeric: tabular-nums; }
+    .label { color: var(--muted); font: 700 11px/1.4 ui-monospace, monospace; text-transform: uppercase; letter-spacing: 0; }
+    .card small { color: var(--muted); line-height: 1.35; }
+    .grid { display: grid; grid-template-columns: 1.45fr 1fr; gap: 14px; margin-top: 14px; }
+    .panel { padding: 22px; min-width: 0; }
+    .panel.wide { grid-column: 1 / -1; }
+    .panel-head { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
+    h2 { margin: 0; font-size: 22px; font-weight: 500; }
+    .hint { color: var(--muted); font: 11px/1.4 ui-monospace, monospace; text-align: right; }
+    .bars { display: grid; gap: 9px; }
+    .bar-row { display: grid; grid-template-columns: minmax(145px, 1.1fr) 3fr 72px; gap: 10px; align-items: center; font: 12px/1.2 ui-monospace, monospace; }
+    .bar-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .track { height: 11px; background: #e8e3d7; border-radius: 2px; overflow: hidden; }
+    .fill { height: 100%; background: var(--green); transform-origin: left; animation: grow .8s ease-out both; }
+    .bar-value { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+    @keyframes grow { from { transform: scaleX(0); } }
+    #timeline { width: 100%; height: 250px; display: block; }
+    .legend { display: flex; gap: 18px; color: var(--muted); font: 11px/1 ui-monospace, monospace; }
+    .dot { display: inline-block; width: 9px; height: 9px; margin-right: 6px; border-radius: 50%; }
+    table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 14px; }
+    th, td { padding: 11px 8px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+    th { color: var(--muted); font: 700 10px/1.3 ui-monospace, monospace; text-transform: uppercase; }
+    td.num { text-align: right; font-variant-numeric: tabular-nums; }
+    .coverage { display: grid; gap: 14px; }
+    .coverage-group h3 { margin: 0 0 8px; font: 700 12px/1.3 ui-monospace, monospace; }
+    .chips { display: flex; flex-wrap: wrap; gap: 7px; }
+    .chip { padding: 6px 8px; border: 1px solid var(--line); border-radius: 4px; background: #f8f4ea; font: 11px/1 ui-monospace, monospace; }
+    footer { margin-top: 18px; padding: 18px 4px; color: var(--muted); font-size: 12px; line-height: 1.65; }
+    code { font-family: ui-monospace, monospace; }
+    @media (max-width: 820px) {
+      header, .grid { grid-template-columns: 1fr; } .stamp { border-left: 0; padding-left: 0; }
+      .cards { grid-template-columns: repeat(2, 1fr); } .panel.wide { grid-column: auto; }
+    }
+    @media (max-width: 520px) {
+      main { width: min(100% - 20px, 1180px); padding-top: 28px; } .cards { grid-template-columns: 1fr; }
+      .panel { padding: 16px; overflow: hidden; } .bar-row { grid-template-columns: minmax(0, 1.25fr) minmax(36px, 1fr) 52px; gap: 6px; }
+      th, td { padding: 9px 4px; overflow-wrap: anywhere; font-size: 11px; } .hint { max-width: 95px; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <p class="eyebrow">Hydro / Copilot CLI / 2026-07-11 UTC</p>
+      <h1>Telemetry at a glance</h1>
+      <p class="lede">Two currently accessible CLI telemetry tables. This page summarizes historical query volume and the local 40K sample without exposing raw restricted content.</p>
+    </div>
+    <div class="stamp">SOURCE SNAPSHOT<br>copilot_cli_v0_restricted_telemetry_20k_20260711T053147Z.jsonl / copilot_cli_v0_telemetry_20k_20260711T053147Z.jsonl<br><br>STATIC · LOCAL · AGGREGATE ONLY<br><a href="/">Browse individual events →</a></div>
+  </header>
+
+  <section class="cards" id="cards"></section>
+  <section class="grid">
+    <article class="panel wide">
+      <div class="panel-head"><h2>Events per 5 minutes</h2><div class="legend"><span><i class="dot" style="background:var(--coral)"></i>Restricted</span><span><i class="dot" style="background:var(--green)"></i>Main</span></div></div>
+      <svg id="timeline" role="img" aria-label="Telemetry events over time"></svg>
+    </article>
+    <article class="panel">
+      <div class="panel-head"><h2>Event kinds</h2><span class="hint">Both tables · Top 14</span></div>
+      <div class="bars" id="kind-bars"></div>
+    </article>
+    <article class="panel">
+      <div class="panel-head"><h2>Sample comparison</h2><span class="hint">Local download</span></div>
+      <table><thead><tr><th>Table</th><th>Rows</th><th>Sessions</th><th>Size</th></tr></thead><tbody id="table-body"></tbody></table>
+    </article>
+    <article class="panel wide">
+      <div class="panel-head"><h2>Field coverage and common metrics</h2><span class="hint">Field names and frequency only</span></div>
+      <div class="coverage" id="coverage"></div>
+    </article>
+  </section>
+  <footer>Count scope: historical totals come from the 2026-07-11 Kusto query. Charts use the downloaded 20,000 + 20,000 row sample from the latest one-hour window. Unique sessions are deduplicated independently per table and cannot be added across tables. Run <code>python3 generate_dashboard.py</code> to refresh this page from the latest exports.</footer>
+</main>
+<script>
+const DATA = {"generatedAt": "2026-07-28T19:01:40.990233+00:00", "downloadedRows": 40000, "downloadedBytes": 245010333, "historicalCounts": {"1 hour": 14425507, "3 days": 2406306444}, "tables": [{"label": "Restricted telemetry", "rows": 20000, "bytes": 144268233, "uniqueSessions": 3981, "firstTimestamp": "2026-07-11T04:35:57.247000+00:00", "lastTimestamp": "2026-07-11T05:19:43.605000+00:00", "kinds": [["tool_call_executed", 4475], ["permission_prompt", 2629], ["assistant_message", 2471], ["assistant_usage", 2391], ["exp_context_fetch", 1797], ["assistant_turn_start", 968], ["assistant_turn_end", 886], ["session_usage_info", 668], ["tools_available", 493], ["user_message", 400], ["model_resolution_info", 279], ["session_shutdown", 273], ["session_start", 253], ["model_call_failure", 225], ["pending_messages_modified", 201], ["embedding_retrieval_status", 198], ["memory_usage", 173], ["bash_shutdown", 123], ["ask_user_tool_registered", 121], ["session_idle", 73], ["str_replace_editor_shutdown", 62], ["mcp_server_setup", 54], ["mcp_server_error", 53], ["copilot_user_info", 49], ["first_launch", 47], ["mcp_server_instructions_stats", 43], ["mcp_policy_check", 41], ["session_model_change", 40], ["mcp_allowlist_policy_check", 38], ["content_exclusion_rules_fetched", 37], ["memory_tool", 34], ["subagent_parallelism_triggered", 32], ["agent_merge.tick_skipped", 27], ["term_info", 26], ["resize_terminal", 22], ["user_message_sentiment", 21], ["subagent_completed", 20], ["autopilot_turn_decision", 19], ["memory_retrieval", 17], ["cli_package_cleanup", 16], ["session_error", 16], ["child_git_repo_scan", 14], ["skill_invoked", 14], ["subagent_started", 14], ["memory_exp_assignment_check", 12], ["session_compaction_complete", 11], ["slash_command_used", 8], ["general_chat_listed", 8], ["session_truncation", 7], ["auto_mode_resolved", 7], ["agent_commit_created", 6], ["canvas.capabilities_listed", 5], ["session_resume", 5], ["subagent_selected", 4], ["session.cli.reaped", 4], ["workspace_plan_read", 4], ["ide_connected", 4], ["sidekick_agent", 4], ["workspace_file_read", 4], ["mcp_oauth_flow", 4], ["reasoning_summaries_settings", 3], ["get_completion_with_tools_turn", 3], ["subagent_model_selection", 3], ["session_compaction_start", 3], ["allow_all_enabled", 3], ["tool_search_invoked", 3], ["dynamic_instructions_discovered", 3], ["mcp_oauth_handler_responded", 3], ["check_quota_processor", 2], ["skills_loaded", 2], ["workspace_plan_write", 2], ["plan_approval_action", 2], ["auto_approval_judge", 1], ["auto_approval_decision", 1], ["agent_pull_request_created", 1], ["quick_chat.opened", 1], ["mcp_sampling", 1], ["ide_disconnected", 1], ["general_chat_created", 1], ["slash_command_invoked", 1], ["terminal.exited", 1], ["terminal.started", 1], ["dynamic_instructions_session_total", 1], ["onboarding_repos_submitted", 1], ["inbox.fetch_completed", 1], ["workflow.run_completed", 1], ["mcp_oauth_broadcast_emitted", 1], ["embedding_retrieval_injection", 1], ["abort", 1], ["workflow.run_rejected", 1]], "fieldPresence": {"properties": 20000, "metrics": 14634, "features": 18137, "client": 20000, "model_call_id": 4303}, "metricKeys": [["duration_ms", 6580], ["binary_result_count", 4251], ["binary_result_total_bytes", 4251], ["content_length", 2874], ["total_nano_aiu", 2628], ["tool_request_count", 2471], ["input_tokens", 2420], ["output_tokens", 2420]]}, {"label": "Main telemetry", "rows": 20000, "bytes": 100742100, "uniqueSessions": 3861, "firstTimestamp": "2026-07-11T04:40:33.331000+00:00", "lastTimestamp": "2026-07-11T05:30:22.890000+00:00", "kinds": [["tool_call_executed", 2977], ["exp_context_fetch", 2208], ["assistant_turn_start", 1799], ["assistant_message", 1793], ["assistant_usage", 1787], ["assistant_turn_end", 1787], ["session_usage_info", 1565], ["permission_prompt", 1477], ["pending_messages_modified", 606], ["memory_usage", 591], ["embedding_retrieval_status", 362], ["tools_available", 276], ["user_message", 265], ["model_resolution_info", 228], ["session_idle", 227], ["session_shutdown", 186], ["session_start", 175], ["copilot_user_info", 170], ["subagent_parallelism_triggered", 166], ["bash_shutdown", 164], ["first_launch", 162], ["model_call_failure", 130], ["ask_user_tool_registered", 86], ["str_replace_editor_shutdown", 85], ["resize_terminal", 82], ["content_exclusion_rules_fetched", 50], ["mcp_server_instructions_stats", 43], ["abort", 41], ["memory_tool", 37], ["user_message_sentiment", 35], ["mcp_allowlist_policy_check", 35], ["mcp_policy_check", 32], ["mcp_server_setup", 29], ["session_model_change", 27], ["term_info", 26], ["subagent_completed", 19], ["mcp_server_error", 19], ["memory_retrieval", 17], ["subagent_started", 16], ["memory_exp_assignment_check", 16], ["skill_invoked", 16], ["slash_command_used", 14], ["session_compaction_complete", 13], ["session_truncation", 12], ["child_git_repo_scan", 10], ["agent_commit_created", 10], ["cli_package_cleanup", 9], ["workspace_file_read", 9], ["session_compaction_start", 7], ["cli_ready", 7], ["session_resume", 6], ["auto_mode_resolved", 6], ["agent_merge.tick_skipped", 5], ["workspace_plan_write", 5], ["skills_loaded", 5], ["allow_all_enabled", 5], ["general_chat_listed", 5], ["slash_command_invoked", 4], ["autopilot_turn_decision", 4], ["workflow.run_rejected", 4], ["auth.github.state_initialized", 3], ["dynamic_instructions_discovered", 3], ["inbox.fetch_completed", 3], ["mcp_oauth_flow", 3], ["subagent_selected", 3], ["session_error", 3], ["canvas.opened", 3], ["tool_search_invoked", 2], ["session.cli.reaped", 2], ["model_turn_continuation", 2], ["get_completion_with_tools_turn", 2], ["sidekick_agent", 1], ["reasoning_summaries_settings", 1], ["subagent_model_selection", 1], ["app_invertocat_minigame_load_measured", 1], ["quick_chat.opened", 1], ["canvas.capabilities_listed", 1], ["remote_steerable_changed", 1], ["ide_connected", 1], ["session_in_use_responded", 1], ["ide_auto_connect_skipped", 1], ["settings.category_viewed", 1], ["ide_disconnected", 1], ["general_chat_created", 1], ["workflow.run_started", 1], ["session.mode.changed", 1], ["mcp_oauth_handler_responded", 1], ["mcp_oauth_broadcast_emitted", 1], ["auto_approval_judge", 1], ["cli_update_failed", 1]], "fieldPresence": {"properties": 20000, "metrics": 13386, "client": 20000, "features": 17756, "model_call_id": 2885}, "metricKeys": [["duration_ms", 5396], ["binary_result_count", 2842], ["binary_result_total_bytes", 2842], ["config_count", 2131], ["feature_count", 2131], ["content_length", 2061], ["total_nano_aiu", 1926], ["input_tokens", 1828]]}], "combinedKinds": [["tool_call_executed", 7452], ["assistant_message", 4264], ["assistant_usage", 4178], ["permission_prompt", 4106], ["exp_context_fetch", 4005], ["assistant_turn_start", 2767], ["assistant_turn_end", 2673], ["session_usage_info", 2233], ["pending_messages_modified", 807], ["tools_available", 769], ["memory_usage", 764], ["user_message", 665], ["embedding_retrieval_status", 560], ["model_resolution_info", 507]], "timeline": [{"bucket": "2026-07-11T04:35:00+00:00", "Restricted telemetry": 2}, {"bucket": "2026-07-11T04:40:00+00:00", "Restricted telemetry": 4, "Main telemetry": 4}, {"bucket": "2026-07-11T04:45:00+00:00", "Restricted telemetry": 1, "Main telemetry": 6}, {"bucket": "2026-07-11T04:50:00+00:00", "Restricted telemetry": 1, "Main telemetry": 4}, {"bucket": "2026-07-11T04:55:00+00:00", "Restricted telemetry": 2, "Main telemetry": 3}, {"bucket": "2026-07-11T05:00:00+00:00", "Restricted telemetry": 2, "Main telemetry": 21}, {"bucket": "2026-07-11T05:05:00+00:00", "Restricted telemetry": 5, "Main telemetry": 11}, {"bucket": "2026-07-11T05:10:00+00:00", "Restricted telemetry": 3, "Main telemetry": 8}, {"bucket": "2026-07-11T05:15:00+00:00", "Restricted telemetry": 19980, "Main telemetry": 19909}, {"bucket": "2026-07-11T05:20:00+00:00", "Main telemetry": 32}, {"bucket": "2026-07-11T05:25:00+00:00", "Main telemetry": 1}, {"bucket": "2026-07-11T05:30:00+00:00", "Main telemetry": 1}]};
+const fmt = new Intl.NumberFormat('en-US');
+const compact = new Intl.NumberFormat('en-US', {notation:'compact', maximumFractionDigits:1});
+const bytes = n => n >= 1e9 ? (n/1e9).toFixed(1)+' GB' : (n/1e6).toFixed(1)+' MB';
+const pct = (n, total) => (100*n/total).toFixed(1)+'%';
+
+const cards = [
+  ['Accessible in 1 hour', fmt.format(DATA.historicalCounts['1 hour']), 'Measured Kusto rows across both tables'],
+  ['Accessible in 3 days', compact.format(DATA.historicalCounts['3 days']), fmt.format(DATA.historicalCounts['3 days'])+' rows'],
+  ['Local sample', fmt.format(DATA.downloadedRows), '20,000 rows from each table'],
+  ['Local size', bytes(DATA.downloadedBytes), 'Raw JSONL is not embedded in this page']
+];
+document.querySelector('#cards').innerHTML = cards.map(c => `<article class="card"><span class="label">${c[0]}</span><strong>${c[1]}</strong><small>${c[2]}</small></article>`).join('');
+
+const maxKind = DATA.combinedKinds[0]?.[1] || 1;
+document.querySelector('#kind-bars').innerHTML = DATA.combinedKinds.map(([name,count], i) => `<div class="bar-row"><span class="bar-label" title="${name}">${name}</span><span class="track"><span class="fill" style="width:${100*count/maxKind}%;animation-delay:${i*35}ms"></span></span><span class="bar-value">${fmt.format(count)}</span></div>`).join('');
+
+document.querySelector('#table-body').innerHTML = DATA.tables.map(t => `<tr><td>${t.label}</td><td class="num">${fmt.format(t.rows)}</td><td class="num">${fmt.format(t.uniqueSessions)}</td><td class="num">${bytes(t.bytes)}</td></tr>`).join('');
+
+document.querySelector('#coverage').innerHTML = DATA.tables.map(t => {
+  const fields = Object.entries(t.fieldPresence).map(([k,v]) => `<span class="chip">${k} · ${pct(v,t.rows)}</span>`).join('');
+  const metrics = t.metricKeys.map(([k,v]) => `<span class="chip">${k} · ${fmt.format(v)}</span>`).join('');
+  return `<div class="coverage-group"><h3>${t.label}</h3><div class="chips">${fields}</div><div class="chips" style="margin-top:7px">${metrics}</div></div>`;
+}).join('');
+
+function drawTimeline() {
+  const svg = document.querySelector('#timeline');
+  const width = Math.max(640, svg.clientWidth || 640), height = 250, pad = {l:42,r:14,t:12,b:30};
+  svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+  const labels = DATA.tables.map(t => t.label), colors = ['#d85b3f','#146b52'];
+  const values = DATA.timeline.flatMap(d => labels.map(label => d[label] || 0));
+  const max = Math.max(...values, 1), x = i => pad.l + i*(width-pad.l-pad.r)/Math.max(DATA.timeline.length-1,1), y = v => height-pad.b-v*(height-pad.t-pad.b)/max;
+  let markup = '';
+  for (let i=0;i<=4;i++) { const value=max*i/4, yy=y(value); markup += `<line x1="${pad.l}" y1="${yy}" x2="${width-pad.r}" y2="${yy}" stroke="#d9d4c7"/><text x="${pad.l-7}" y="${yy+4}" text-anchor="end" fill="#66706c" font-size="10" font-family="monospace">${compact.format(value)}</text>`; }
+  labels.forEach((label, index) => { const points=DATA.timeline.map((d,i)=>`${x(i)},${y(d[label]||0)}`).join(' '); markup += `<polyline points="${points}" fill="none" stroke="${colors[index]}" stroke-width="2.5" stroke-linejoin="round"/>`; });
+  [0, Math.floor((DATA.timeline.length-1)/2), DATA.timeline.length-1].forEach(i => { if(i<0) return; const d=new Date(DATA.timeline[i].bucket); markup += `<text x="${x(i)}" y="${height-8}" text-anchor="${i===0?'start':i===DATA.timeline.length-1?'end':'middle'}" fill="#66706c" font-size="10" font-family="monospace">${d.toISOString().slice(11,16)} UTC</text>`; });
+  svg.innerHTML = markup;
+}
+drawTimeline(); window.addEventListener('resize', drawTimeline);
+</script>
+</body>
+</html>

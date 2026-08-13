@@ -1,0 +1,11 @@
+schema_version = "1.0"
+name = "persona-balanced-dev_001-security"
+description = "Secure a user store helper against SQL Injection using parameterized queries."
+version = "1.0"
+image = "dynamic-env-security"
+
+[env]
+PYTHONPATH = "/app"
+
+[verification]
+command = "/tests/test.sh"

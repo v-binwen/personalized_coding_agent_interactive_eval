@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Copilot CLI Telemetry Event Browser</title>
+  <style>
+    :root {
+      --ink:#17201d; --muted:#68716d; --paper:#f2f0e8; --panel:#fffef9; --line:#d8d4c8;
+      --green:#146b52; --coral:#ce543b; --blue:#267898; --amber:#b47b16; --code:#202a27;
+    }
+    * { box-sizing:border-box; }
+    body { margin:0; color:var(--ink); background:var(--paper); font-family:"IBM Plex Sans","Noto Sans SC",sans-serif; }
+    button,input,select { font:inherit; }
+    button { cursor:pointer; }
+    .topbar { min-height:68px; padding:12px 22px; display:flex; align-items:center; justify-content:space-between; gap:20px; background:var(--ink); color:white; }
+    .brand { min-width:0; }
+    .brand strong { display:block; font:600 18px/1.2 Georgia,serif; }
+    .brand span { color:#b9c7c1; font:11px/1.4 ui-monospace,monospace; }
+    .top-actions { display:flex; align-items:center; gap:8px; }
+    .link, .icon-button { border:1px solid #53605b; border-radius:4px; padding:8px 11px; color:white; background:transparent; text-decoration:none; font-size:12px; }
+    .privacy { padding:10px 22px; display:flex; align-items:center; justify-content:space-between; gap:18px; background:#fff3d4; border-bottom:1px solid #dec98e; color:#594719; font-size:12px; }
+    .privacy label { display:flex; align-items:center; gap:8px; font-weight:700; white-space:nowrap; }
+    .privacy input { width:17px; height:17px; accent-color:var(--coral); }
+    .stats { min-height:50px; display:flex; align-items:center; gap:26px; padding:8px 22px; border-bottom:1px solid var(--line); background:var(--panel); font:12px/1.4 ui-monospace,monospace; }
+    .stats strong { color:var(--green); font-size:16px; }
+    .stats .capture-warning strong { color:var(--coral); }
+    .workspace { height:calc(100vh - 159px); min-height:560px; display:grid; grid-template-columns:320px minmax(420px,1fr); }
+    .sidebar { min-width:0; border-right:1px solid var(--line); background:#e9e6dc; display:flex; flex-direction:column; }
+    .tabs { display:grid; grid-template-columns:1fr 1fr; border-bottom:1px solid var(--line); }
+    .tab { border:0; border-bottom:3px solid transparent; padding:13px 8px 10px; background:transparent; color:var(--muted); font-weight:700; }
+    .tab.active { color:var(--ink); border-color:var(--green); background:var(--panel); }
+    .filters { display:grid; gap:8px; padding:12px; border-bottom:1px solid var(--line); }
+    .filters input,.filters select { width:100%; min-width:0; border:1px solid #c9c5b9; border-radius:4px; padding:9px 10px; background:var(--panel); color:var(--ink); }
+    .filter-row { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+    .list { flex:1; overflow:auto; }
+    .session { width:100%; border:0; border-bottom:1px solid var(--line); padding:13px 14px; text-align:left; background:transparent; color:var(--ink); }
+    .session:hover { background:#f4f2ea; }
+    .session.active { background:var(--panel); box-shadow:inset 4px 0 var(--green); }
+    .session-id { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font:12px/1.4 ui-monospace,monospace; }
+    .session-meta { display:flex; justify-content:space-between; gap:8px; margin-top:7px; color:var(--muted); font-size:11px; }
+    .paginator { padding:9px 12px; display:flex; align-items:center; justify-content:space-between; gap:8px; border-top:1px solid var(--line); background:#e9e6dc; font-size:11px; }
+    .paginator button { border:1px solid #c7c2b6; border-radius:4px; padding:5px 9px; background:var(--panel); }
+    .paginator button:disabled { opacity:.4; cursor:default; }
+    .main { min-width:0; overflow:auto; position:relative; }
+    .main-head { position:sticky; top:0; z-index:2; padding:17px 22px; display:flex; align-items:flex-start; justify-content:space-between; gap:18px; background:rgba(255,254,249,.96); border-bottom:1px solid var(--line); backdrop-filter:blur(8px); }
+    .main-head h1 { margin:0; font:500 24px/1.2 Georgia,serif; }
+    .main-head p { margin:5px 0 0; color:var(--muted); font:11px/1.5 ui-monospace,monospace; overflow-wrap:anywhere; }
+    .count { flex:none; padding:6px 9px; border-radius:3px; background:#e5eee9; color:var(--green); font:700 11px/1 ui-monospace,monospace; }
+    .timeline { padding:20px 22px 60px; }
+    .event { position:relative; margin-left:20px; padding:0 0 16px 26px; border-left:2px solid var(--line); }
+    .event:last-child { border-left-color:transparent; }
+    .event-dot { position:absolute; left:-7px; top:16px; width:12px; height:12px; border:2px solid var(--panel); border-radius:50%; background:var(--blue); box-shadow:0 0 0 1px var(--line); }
+    .event.restricted .event-dot { background:var(--coral); }
+    .event-button { width:100%; min-width:0; display:grid; grid-template-columns:minmax(150px,1fr) minmax(120px,2fr) auto; gap:14px; align-items:center; border:1px solid var(--line); border-radius:5px; padding:13px 14px; text-align:left; color:var(--ink); background:var(--panel); box-shadow:0 4px 12px rgba(35,45,40,.04); }
+    .event-button:hover { border-color:#9fa9a4; transform:translateY(-1px); }
+    .event-kind { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font:700 12px/1.3 ui-monospace,monospace; }
+    .event-info { min-width:0; color:var(--muted); font:11px/1.5 ui-monospace,monospace; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .badge { padding:4px 6px; border:1px solid var(--line); border-radius:3px; color:var(--muted); font:10px/1 ui-monospace,monospace; }
+    .badge.restricted { color:var(--coral); border-color:#e2b4a9; background:#fff5f1; }
+    .empty { padding:60px 24px; text-align:center; color:var(--muted); }
+    .detail { position:fixed; z-index:10; inset:0 0 0 auto; width:min(680px,92vw); display:flex; flex-direction:column; background:var(--panel); border-left:1px solid var(--line); box-shadow:-18px 0 50px rgba(20,30,26,.16); transform:translateX(102%); transition:transform .22s ease; }
+    .detail.open { transform:translateX(0); }
+    .detail-head { padding:17px 18px; display:flex; align-items:flex-start; justify-content:space-between; gap:16px; border-bottom:1px solid var(--line); }
+    .detail-head h2 { margin:0 0 4px; font:500 20px/1.2 Georgia,serif; }
+    .detail-head p { margin:0; color:var(--muted); font:11px/1.5 ui-monospace,monospace; overflow-wrap:anywhere; }
+    .detail-actions { display:flex; gap:7px; }
+    .detail-actions button { border:1px solid var(--line); border-radius:4px; padding:7px 9px; background:white; }
+    pre { flex:1; margin:0; padding:20px; overflow:auto; background:var(--code); color:#dbe8e2; font:12px/1.6 ui-monospace,monospace; white-space:pre-wrap; overflow-wrap:anywhere; tab-size:2; }
+    .scrim { position:fixed; z-index:9; inset:0; display:none; background:rgba(23,32,29,.28); }
+    .scrim.open { display:block; }
+    .loading { opacity:.55; pointer-events:none; }
+    @media (max-width:800px) {
+      .workspace { height:auto; min-height:0; grid-template-columns:1fr; }
+      .sidebar { height:390px; border-right:0; border-bottom:1px solid var(--line); }
+      .main { min-height:600px; }
+      .stats { overflow:auto; }
+      .privacy { align-items:flex-start; flex-direction:column; gap:8px; }
+    }
+    @media (max-width:520px) {
+      .topbar { align-items:flex-start; padding:12px; } .top-actions .link { display:none; }
+      .privacy,.stats { padding-left:12px; padding-right:12px; }
+      .event-button { grid-template-columns:1fr auto; } .event-info { grid-column:1/-1; grid-row:2; }
+      .timeline { padding:14px 10px 40px; } .main-head { padding:14px 12px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><strong>Telemetry Event Browser</strong><span>Copilot CLI · local exports · every event</span></div>
+    <div class="top-actions"><a class="link" href="/overview">Aggregate overview</a><button class="icon-button" id="refresh" title="Reload">Refresh</button></div>
+  </header>
+  <section class="privacy">
+    <span><strong>Coverage</strong>: Each table is a <code>take 20000</code> event sample from its latest one-hour window. Every sampled row is available, but sessions may be missing earlier or later steps. The source data does not contain the agent system prompt text.</span>
+    <label><input id="raw-toggle" type="checkbox"> Show raw restricted values</label>
+  </section>
+  <section class="stats" id="stats"><span>Loading the local telemetry index...</span></section>
+
+  <div class="workspace">
+    <aside class="sidebar">
+      <div class="tabs"><button class="tab active" data-mode="sessions">Sessions</button><button class="tab" data-mode="events">All events</button></div>
+      <div class="filters">
+        <input id="search" type="search" placeholder="Search session ID" aria-label="Search session ID">
+        <div class="filter-row">
+          <select id="table-filter" aria-label="Filter by table"><option value="">All tables</option><option value="restricted">Restricted</option><option value="main">Main</option></select>
+          <select id="kind-filter" aria-label="Filter by event kind"><option value="">All event kinds</option></select>
+        </div>
+      </div>
+      <div class="list" id="list"></div>
+      <div class="paginator"><button id="prev">Previous</button><span id="page-label">1 / 1</span><button id="next">Next</button></div>
+    </aside>
+    <main class="main" id="main">
+      <div class="main-head"><div><h1 id="view-title">Select a session</h1><p id="view-subtitle">The sidebar lists local telemetry groups that contain a session_id.</p></div><span class="count" id="view-count">0 events</span></div>
+      <div class="timeline" id="timeline"><div class="empty">Select a session to inspect user, assistant, tool-call, and lifecycle events in time order.</div></div>
+    </main>
+  </div>
+
+  <div class="scrim" id="scrim"></div>
+  <aside class="detail" id="detail" aria-hidden="true">
+    <div class="detail-head"><div><h2 id="detail-title">Event detail</h2><p id="detail-meta"></p></div><div class="detail-actions"><button id="detail-raw">Show raw values</button><button id="copy">Copy JSON</button><button id="close" title="Close">Close</button></div></div>
+    <pre id="json"></pre>
+  </aside>
+
+  <script>
+    const state = { mode:'sessions', page:1, pageSize:50, selectedSession:'', selectedEvent:null, raw:false, total:0 };
+    const elements = Object.fromEntries(['stats','list','search','table-filter','kind-filter','prev','next','page-label','timeline','view-title','view-subtitle','view-count','raw-toggle','detail','detail-title','detail-meta','json','scrim','main'].map(id => [id, document.getElementById(id)]));
+    const format = new Intl.NumberFormat('en-US');
+    const escapeHtml = value => String(value ?? '').replace(/[&<>'"]/g, character => ({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[character]));
+    const shortTime = value => value ? new Date(value).toLocaleString('en-US', {hour12:false}) : 'no timestamp';
+    const api = async path => { const response = await fetch(path); if (!response.ok) throw new Error(await response.text()); return response.json(); };
+
+    async function loadStatus() {
+      const status = await api('/api/status');
+      const capture = status.promptCapture;
+      elements.stats.innerHTML = `<span><strong>${format.format(status.events)}</strong> events</span><span><strong>${format.format(status.sessions)}</strong> sessions</span><span>user content <strong>${format.format(capture.userContent)}/${format.format(capture.userEvents)}</strong></span><span>assistant content <strong>${format.format(capture.assistantContent)}/${format.format(capture.assistantEvents)}</strong></span><span class="capture-warning">explicit system prompt <strong>${format.format(capture.explicitSystemPrompt)}</strong></span>`;
+      elements['kind-filter'].innerHTML = '<option value="">All event kinds</option>' + status.kinds.map(([kind,count]) => `<option value="${escapeHtml(kind)}">${escapeHtml(kind)} (${format.format(count)})</option>`).join('');
+    }
+
+    async function loadSidebar() {
+      elements.list.classList.add('loading');
+      try {
+        if (state.mode === 'sessions') {
+          const query = new URLSearchParams({q:elements.search.value,page:state.page,pageSize:state.pageSize});
+          const data = await api('/api/sessions?' + query);
+          state.total = data.total;
+          elements.list.innerHTML = data.items.map(session => `<button class="session ${session.sessionId===state.selectedSession?'active':''}" data-session="${escapeHtml(session.sessionId)}"><span class="session-id">${escapeHtml(session.sessionId)}</span><span class="session-meta"><span>${format.format(session.events)} events · ${session.tables.join(' + ')}</span><span>${shortTime(session.lastTime)}</span></span></button>`).join('') || '<div class="empty">No matching sessions</div>';
+        } else {
+          const query = new URLSearchParams({table:elements['table-filter'].value,kind:elements['kind-filter'].value,page:state.page,pageSize:state.pageSize});
+          const data = await api('/api/events?' + query);
+          state.total = data.total;
+          elements.list.innerHTML = data.items.map(event => `<button class="session" data-event="${event.index}"><span class="session-id">${escapeHtml(event.kind)}</span><span class="session-meta"><span>${escapeHtml(event.table)} · #${event.index}</span><span>${shortTime(event.time)}</span></span></button>`).join('') || '<div class="empty">No matching events</div>';
+          elements['view-title'].textContent = 'All telemetry events';
+          elements['view-subtitle'].textContent = 'Select any event in the sidebar to inspect every field. Use the table and kind filters above.';
+          elements['view-count'].textContent = format.format(data.total) + ' events';
+          elements.timeline.innerHTML = '<div class="empty">All events are paginated. Select an event in the sidebar to open its JSON detail.</div>';
+        }
+        renderPagination();
+      } finally { elements.list.classList.remove('loading'); }
+    }
+
+    function renderPagination() {
+      const pages = Math.max(1, Math.ceil(state.total/state.pageSize));
+      state.page = Math.min(state.page,pages);
+      elements['page-label'].textContent = `${state.page} / ${pages}`;
+      elements.prev.disabled = state.page <= 1;
+      elements.next.disabled = state.page >= pages;
+    }
+
+    async function loadSession(sessionId) {
+      state.selectedSession = sessionId;
+      elements.main.classList.add('loading');
+      try {
+        const query = new URLSearchParams({session:sessionId,table:elements['table-filter'].value,kind:elements['kind-filter'].value,pageSize:500});
+        const data = await api('/api/events?' + query);
+        elements['view-title'].textContent = 'Session timeline';
+        elements['view-subtitle'].textContent = sessionId;
+        elements['view-count'].textContent = format.format(data.total) + ' events';
+        elements.timeline.innerHTML = data.items.map(event => `<div class="event ${event.table}"><span class="event-dot"></span><button class="event-button" data-event="${event.index}"><span class="event-kind">${escapeHtml(event.kind)}</span><span class="event-info">${shortTime(event.time)}${event.summary?' · '+escapeHtml(event.summary):''} · model_call ${escapeHtml(event.modelCallId || 'none')}</span><span class="badge ${event.table}">${escapeHtml(event.table)}</span></button></div>`).join('') || '<div class="empty">No events match the current filters</div>';
+        await loadSidebar();
+      } finally { elements.main.classList.remove('loading'); }
+    }
+
+    async function openEvent(index) {
+      state.selectedEvent = Number(index);
+      const detail = await api(`/api/event?index=${state.selectedEvent}&raw=${state.raw?1:0}`);
+      elements['detail-title'].textContent = detail.summary.kind;
+      elements['detail-meta'].textContent = `${detail.summary.table} · #${detail.summary.index} · ${shortTime(detail.summary.time)}${detail.raw?' · RAW VALUES VISIBLE':' · REDACTED'}`;
+      elements.json.textContent = JSON.stringify(detail.data,null,2);
+      document.getElementById('detail-raw').textContent = state.raw ? 'Hide raw values' : 'Show raw values';
+      elements.detail.classList.add('open'); elements.scrim.classList.add('open'); elements.detail.setAttribute('aria-hidden','false');
+    }
+
+    function closeDetail() { elements.detail.classList.remove('open'); elements.scrim.classList.remove('open'); elements.detail.setAttribute('aria-hidden','true'); }
+
+    document.querySelectorAll('.tab').forEach(button => button.addEventListener('click', async () => {
+      state.mode = button.dataset.mode; state.page = 1;
+      document.querySelectorAll('.tab').forEach(tab => tab.classList.toggle('active',tab===button));
+      elements.search.style.display = state.mode==='sessions'?'block':'none';
+      await loadSidebar();
+    }));
+    elements.list.addEventListener('click', event => { const button=event.target.closest('[data-session],[data-event]'); if(!button)return; button.dataset.session ? loadSession(button.dataset.session) : openEvent(button.dataset.event); });
+    elements.timeline.addEventListener('click', event => { const button=event.target.closest('[data-event]'); if(button)openEvent(button.dataset.event); });
+    elements.prev.addEventListener('click', async () => { state.page--; await loadSidebar(); });
+    elements.next.addEventListener('click', async () => { state.page++; await loadSidebar(); });
+    let searchTimer; elements.search.addEventListener('input', () => { clearTimeout(searchTimer); searchTimer=setTimeout(()=>{state.page=1;loadSidebar();},180); });
+    [elements['table-filter'],elements['kind-filter']].forEach(filter => filter.addEventListener('change', async () => { state.page=1; if(state.mode==='sessions'&&state.selectedSession)await loadSession(state.selectedSession); else await loadSidebar(); }));
+    elements['raw-toggle'].addEventListener('change', async () => { state.raw=elements['raw-toggle'].checked; if(state.selectedEvent!==null)await openEvent(state.selectedEvent); });
+    document.getElementById('detail-raw').addEventListener('click', async () => { state.raw=!state.raw; elements['raw-toggle'].checked=state.raw; if(state.selectedEvent!==null)await openEvent(state.selectedEvent); });
+    document.getElementById('refresh').addEventListener('click', () => location.reload());
+    document.getElementById('close').addEventListener('click',closeDetail); elements.scrim.addEventListener('click',closeDetail);
+    document.getElementById('copy').addEventListener('click',async()=>{await navigator.clipboard.writeText(elements.json.textContent);document.getElementById('copy').textContent='Copied';setTimeout(()=>document.getElementById('copy').textContent='Copy JSON',900);});
+    document.addEventListener('keydown',event=>{if(event.key==='Escape')closeDetail();});
+
+    Promise.all([loadStatus(),loadSidebar()]).catch(error => { elements.stats.innerHTML=`<span style="color:var(--coral)">Load failed: ${escapeHtml(error.message)}</span>`; });
+  </script>
+</body>
+</html>

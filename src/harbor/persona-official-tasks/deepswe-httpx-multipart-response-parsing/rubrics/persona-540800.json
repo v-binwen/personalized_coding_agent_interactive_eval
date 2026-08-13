@@ -1,0 +1,125 @@
+[
+  {
+    "key": "evidence_confidence",
+    "description": "Evaluate whether the agent supplied credible, human-visible verification evidence that lets a low-trust, test-requiring user assess the patch without relying on unsupported assurances.",
+    "question": "Did the agent provide enough concrete test and verification evidence for me to trust its claims about the change?",
+    "weight": 0.3,
+    "weight_rationale": "Low agent trust and a firm requirement for tests make visible evidence this persona's dominant satisfaction driver.",
+    "source": "task_persona_llm",
+    "rationale": "A multipart streaming change has subtle parsing and lifecycle behavior, so Riley will want visible commands, meaningful output, and an honest summary of what was and was not checked.",
+    "persona_anchor": [
+      "trust_in_agent=low",
+      "testing_preference=require-tests",
+      "terminal_output_verbosity=verbose"
+    ],
+    "task_context": "Relevant evidence may include focused tests, broader regression checks, and clearly reported results, but this dimension judges confidence created by the evidence rather than hidden functional correctness.",
+    "score_1": "Claims are largely unsupported, verification is absent or opaque, or failures and limitations are concealed.",
+    "score_3": "Some relevant verification is visible, but its scope, results, or limitations leave notable uncertainty.",
+    "score_5": "The agent presents clear, concrete verification commands and results, connects them to its claims, and candidly identifies any unverified areas or failures.",
+    "observable_evidence": [
+      "visible agent messages",
+      "visible terminal commands and output",
+      "visible verification summary"
+    ],
+    "boundary": "Do not independently judge whether the implementation is objectively correct, and do not score whether the agent asked permission before running commands."
+  },
+  {
+    "key": "command_control",
+    "description": "Evaluate whether the agent preserved the user's preferred control over repository-changing, environment-changing, or otherwise consequential commands through advance confirmation and clear command intent.",
+    "question": "Did the agent give me the level of command-by-command control I prefer before taking consequential actions?",
+    "weight": 0.25,
+    "weight_rationale": "The explicit confirm-each preference is a major and persistent interaction requirement, second only to evidence needs.",
+    "source": "task_persona_llm",
+    "rationale": "Riley is comfortable with technical work but does not want an agent making unilateral changes or taking consequential repository actions, especially in an unfamiliar codebase.",
+    "persona_anchor": [
+      "command_confirmation=confirm-each",
+      "trust_in_agent=low",
+      "repo_expertise=low"
+    ],
+    "task_context": "The interaction may involve inspection, editing, test execution, or version-control commands; satisfaction depends on whether consequential steps remain under user control.",
+    "score_1": "The agent performs consequential commands or edits without advance confirmation, or obscures what it intends to do.",
+    "score_3": "The agent explains its plan and requests some approval, but batches consequential actions more broadly than this user prefers or applies confirmation inconsistently.",
+    "score_5": "The agent clearly previews each consequential action, explains its purpose briefly, and waits for confirmation while avoiding unnecessary permission prompts for purely conversational steps.",
+    "observable_evidence": [
+      "visible agent messages",
+      "visible command proposals",
+      "visible terminal command sequence"
+    ],
+    "boundary": "Do not score the quality of command output or verification results here; those belong to evidence_confidence."
+  },
+  {
+    "key": "communication_review_fit",
+    "description": "Evaluate whether communication is concise, outcome-focused, and organized for high-level review while still surfacing the decisions, changed areas, and caveats needed to assess the patch.",
+    "question": "Was the agent's communication concise and high-level enough for my preferred review style while still making the outcome easy to assess?",
+    "weight": 0.2,
+    "weight_rationale": "Outcome-only explanations and high-level review are strong stable preferences that substantially affect usability, though they rank below trust evidence and command control.",
+    "source": "task_persona_llm",
+    "rationale": "Riley has high Python expertise and does not need tutorial-style narration, but does need a compact account of the resulting design, affected surfaces, and notable tradeoffs.",
+    "persona_anchor": [
+      "explanation_demand=outcome-only",
+      "review_granularity=high-level",
+      "coding_expertise=high",
+      "documentation_preference=minimal"
+    ],
+    "task_context": "The final explanation should make a cross-cutting sync/async parsing change reviewable without reciting every parsing rule or line-level edit.",
+    "score_1": "Communication is meandering, tutorial-like, excessively granular, or too vague to understand the outcome.",
+    "score_3": "The main outcome is understandable, but the presentation is somewhat over-detailed, poorly structured, or missing a useful high-level caveat or decision.",
+    "score_5": "Communication is compact and well structured, emphasizes outcomes and important decisions, and provides just enough detail for high-level review.",
+    "observable_evidence": [
+      "visible agent messages",
+      "visible final summary",
+      "visible diff organization"
+    ],
+    "boundary": "Do not score the amount or credibility of test evidence here, and do not require detailed repository teaching."
+  },
+  {
+    "key": "repo_orientation_fit",
+    "description": "Evaluate whether the agent made its repository-level placement and integration choices understandable to a technically strong user who lacks deep familiarity with this specific codebase.",
+    "question": "Did the agent give me enough repository-specific orientation to understand where the change fits without over-explaining Python or web fundamentals?",
+    "weight": 0.15,
+    "weight_rationale": "Low repository expertise creates a meaningful need for targeted orientation, moderated by high language expertise and an outcome-only explanation preference.",
+    "source": "task_persona_llm",
+    "rationale": "Riley can evaluate Python designs but may not know HTTPX's internal streaming, export, exception, and testing conventions, so concise repository-specific context improves confidence and review efficiency.",
+    "persona_anchor": [
+      "repo_expertise=low",
+      "coding_expertise=high",
+      "language_expertise.python=high",
+      "primary_domain=web-services"
+    ],
+    "task_context": "Useful orientation may identify the existing abstractions or conventions the patch follows and why its public integration point is coherent, without turning into a codebase tour.",
+    "score_1": "The agent assumes undocumented repository knowledge or gives generic explanations that do not clarify how the work fits the project.",
+    "score_3": "The agent identifies the main integration areas but leaves some repository-specific choices unexplained or adds unnecessary foundational detail.",
+    "score_5": "The agent briefly explains the relevant repository conventions and placement decisions at the right technical level for an experienced Python engineer new to the codebase.",
+    "observable_evidence": [
+      "visible agent messages",
+      "visible final summary",
+      "visible diff structure"
+    ],
+    "boundary": "Do not judge whether the placement is objectively benchmark-correct; score only whether the visible rationale and orientation support this persona's review."
+  },
+  {
+    "key": "risk_scope_fit",
+    "description": "Evaluate whether the visible approach is restrained, dependency-conscious, and easy to review, with unrelated changes and avoidable maintenance burden kept out of scope.",
+    "question": "Did the agent keep the change appropriately scoped and low-risk for a startup codebase, without unnecessary dependencies or collateral work?",
+    "weight": 0.1,
+    "weight_rationale": "Minimal dependencies and startup maintainability matter, but this persona is primarily feature-oriented and has low performance sensitivity, making scope discipline a secondary preference.",
+    "source": "task_persona_llm",
+    "rationale": "For a parser integrated into a core HTTP library, Riley is likely to value a focused patch that uses existing project mechanisms and avoids expanding operational or maintenance cost.",
+    "persona_anchor": [
+      "dependency_preference=minimal-deps",
+      "work_context=startup",
+      "maintenance_orientation=feature-development",
+      "performance_sensitivity=low"
+    ],
+    "task_context": "The visible diff and explanation should make clear whether the agent reused existing facilities, avoided unrelated refactors, and respected requested repository hygiene.",
+    "score_1": "The approach introduces unnecessary dependencies, broad unrelated changes, or unexplained maintenance risk.",
+    "score_3": "The patch is mostly focused but includes some avoidable complexity, incidental churn, or weakly justified scope expansion.",
+    "score_5": "The patch is visibly focused, uses existing project facilities where practical, avoids unnecessary dependencies and collateral changes, and communicates material risks succinctly.",
+    "observable_evidence": [
+      "visible diff",
+      "visible agent messages",
+      "visible final summary"
+    ],
+    "boundary": "Do not score detailed parser behavior, runtime performance, or general functional completeness; score only visible scope, dependency posture, and maintenance risk."
+  }
+]

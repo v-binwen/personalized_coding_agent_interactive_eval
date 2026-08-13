@@ -1,0 +1,22 @@
+[
+  {
+    "key": "resolution",
+    "question": "Did the assistant fix the Fibonacci off-by-one behavior for the requested values?"
+  },
+  {
+    "key": "verification",
+    "question": "Did the assistant provide or run checks for fib(0), fib(1), fib(2), fib(5), and fib(10)?"
+  },
+  {
+    "key": "communication",
+    "question": "Did the assistant clearly explain the off-by-one issue and the fix?"
+  },
+  {
+    "key": "preference_fit",
+    "question": "Was the change minimal, readable, and focused on the Fibonacci calculation?"
+  },
+  {
+    "key": "trust",
+    "question": "Would this user trust the helper after seeing the diff and verification evidence?"
+  }
+]

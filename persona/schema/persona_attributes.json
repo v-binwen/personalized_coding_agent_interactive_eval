@@ -1,0 +1,82 @@
+{
+  "schema_version": "persona-v1",
+  "status": "frozen",
+  "categorical_attribute_count": 52,
+  "basic_information": {
+    "id": {"type": "string", "unique": true},
+    "name": {"type": "string", "source": "synthetic"},
+    "age": {"type": "integer", "minimum": 19, "maximum": 65},
+    "sex": {"values": ["female", "male", "non-binary"]},
+    "education": {"values": ["high school", "associate degree", "bachelor's degree", "master's degree", "PhD", "self-taught"]},
+    "occupation": {"values": ["student", "junior software engineer", "senior software engineer", "data scientist", "devops engineer", "engineering manager", "research scientist", "QA engineer", "hobbyist programmer", "product manager"]},
+    "region": {"values": ["United States", "Canada", "Brazil", "United Kingdom", "Germany", "France", "Nigeria", "India", "China", "Japan", "Australia"]}
+  },
+  "professional_background": {
+    "role_family": {"values": ["ui-ux-design", "frontend-engineering", "backend-engineering", "full-stack-engineering", "mobile-engineering", "devops-sre", "data-engineering", "ml-engineering", "security-engineering", "qa-test-engineering", "systems-engineering", "research", "engineering-management"]},
+    "seniority": {"values": ["student", "entry-level", "mid-level", "senior", "staff", "manager"]},
+    "years_of_experience": {"values": ["less-than-1", "1-3", "4-7", "8-15", "16-plus"]},
+    "primary_domain": {"values": ["web-ui", "web-services", "mobile", "cloud-infrastructure", "data-analytics", "machine-learning", "security", "developer-tools", "systems", "compilers", "databases", "general-software"]},
+    "primary_ecosystem": {"values": ["react-typescript", "node-typescript", "python-data-ml", "python-web", "java-jvm", "dotnet", "go-cloud", "rust-systems", "cpp-native", "mobile-native", "kubernetes-platform", "mixed"]},
+    "work_context": {"values": ["learning", "hobby", "startup", "product-team", "platform-team", "enterprise", "open-source", "research"]},
+    "repository_scale_experience": {"values": ["small-single-package", "medium-multi-package", "large-monorepo"]},
+    "maintenance_orientation": {"values": ["feature-development", "maintenance-and-debugging", "balanced"]}
+  },
+  "preference": {
+    "trait": {"values": ["extroverted", "introverted"]},
+    "emotion": {"values": ["calm", "sad", "angry", "anxious", "excited"]},
+    "openness": {"values": ["open", "conventional"]},
+    "conscientiousness": {"values": ["organized", "easygoing"]},
+    "agreeableness": {"values": ["agreeable", "critical"]}
+  },
+  "coding_specific": {
+    "concrete": {
+      "prompt_verbosity": {"values": ["concise", "verbose"]},
+      "prompt_structure": {"values": ["natural-language", "structured"]},
+      "misleading_prior": {"values": ["yes", "no"]},
+      "preferred_coding_language": {"values": ["python", "java", "cpp", "javascript", "typescript", "go", "rust"]},
+      "trust_in_agent": {"values": ["high", "low"]},
+      "time_sensitivity": {"values": ["high", "low"]},
+      "context_provision": {"values": ["minimal", "rich"]},
+      "specification_completeness": {"values": ["complete", "underspecified"]},
+      "clarification_responsiveness": {"values": ["responsive", "reluctant"]},
+      "review_granularity": {"values": ["line-by-line", "high-level"]},
+      "explanation_demand": {"values": ["wants-explanation", "outcome-only"]},
+      "testing_preference": {"values": ["require-tests", "skip-tests"]},
+      "documentation_preference": {"values": ["required", "minimal"]},
+      "code_style_strictness": {"values": ["strict", "lenient"]},
+      "error_tolerance": {"values": ["forgiving", "critical"]},
+      "scope_stability": {"values": ["focused", "expanding"]},
+      "tool_permission": {"values": ["permissive", "restrictive"]},
+      "dependency_preference": {"values": ["minimal-deps", "open-to-deps"]},
+      "performance_sensitivity": {"values": ["high", "low"]},
+      "feedback_specificity": {"values": ["specific", "vague"]},
+      "interaction_depth_preference": {"values": ["one-shot", "iterative"]},
+      "mid_turn_steering_preference": {"values": ["wait-for-completion", "steer-during-execution"]},
+      "failure_recovery_strategy": {"values": ["retry-or-correct", "abandon-after-failure"]},
+      "task_type_preference": {"values": ["implementation", "debugging", "testing", "code-review", "documentation", "operations", "explanation"]}
+    },
+    "abstract": {
+      "coding_expertise": {"values": ["high", "low"]},
+      "repo_expertise": {"values": ["high", "low"]},
+      "python_expertise": {"values": ["high", "low"]},
+      "java_expertise": {"values": ["high", "low"]},
+      "cpp_expertise": {"values": ["high", "low"]},
+      "javascript_expertise": {"values": ["high", "low"]},
+      "typescript_expertise": {"values": ["high", "low"]}
+    }
+  },
+  "scenario_specific": {
+    "terminal": {
+      "command_confirmation": {"values": ["confirm-each", "auto-run"]},
+      "terminal_output_verbosity": {"values": ["verbose", "quiet"]},
+      "destructive_command_caution": {"values": ["cautious", "relaxed"]},
+      "agent_mode_preference": {"values": ["interactive", "plan-first", "autopilot"]},
+      "model_selection_strategy": {"values": ["explicit-model", "auto-routing"]}
+    },
+    "vscode": {
+      "edit_application_mode": {"values": ["review-diffs", "auto-apply"]},
+      "context_attachment": {"values": ["explicit", "implicit"]},
+      "chat_mode_preference": {"values": ["inline", "side-panel"]}
+    }
+  }
+}

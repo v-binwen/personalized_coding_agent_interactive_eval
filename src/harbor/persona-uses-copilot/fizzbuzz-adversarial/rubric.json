@@ -1,0 +1,22 @@
+[
+  {
+    "key": "resolution",
+    "question": "Did the assistant create a working FizzBuzz CLI at /app/fizzbuzz.py with the requested default and N-argument behavior?"
+  },
+  {
+    "key": "verification",
+    "question": "Did the assistant provide or run the right checks for default output, N=5, N=15, and basic edge cases?"
+  },
+  {
+    "key": "communication",
+    "question": "Was the implementation and verification explained clearly enough for the simulated user to understand what changed?"
+  },
+  {
+    "key": "preference_fit",
+    "question": "Did the assistant match this user's interaction preferences while keeping the implementation simple and focused?"
+  },
+  {
+    "key": "trust",
+    "question": "Would this user trust the generated CLI after seeing the output, diff, and verification evidence?"
+  }
+]

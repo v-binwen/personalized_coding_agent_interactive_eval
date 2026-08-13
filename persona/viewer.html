@@ -1,0 +1,586 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>User Simulation Viewer</title>
+<style>
+  :root {
+    --bg: #0f1221;
+    --panel: #181c30;
+    --panel-2: #1f2440;
+    --line: #2c3257;
+    --text: #e7e9f3;
+    --muted: #9aa0c3;
+    --accent: #6d8bff;
+    --accent-2: #46d6b3;
+    --chip: #2a3056;
+    --good: #46d6b3;
+    --warn: #ffcb6b;
+    --bad: #ff7a90;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  header {
+    position: sticky; top: 0; z-index: 20;
+    background: linear-gradient(180deg, #161a2e, #12152599);
+    backdrop-filter: blur(6px);
+    border-bottom: 1px solid var(--line);
+    padding: 14px 22px;
+    display: flex; align-items: center; gap: 18px; flex-wrap: wrap;
+  }
+  header h1 { font-size: 18px; margin: 0; letter-spacing: .3px; }
+  header .sub { color: var(--muted); font-size: 12px; }
+  .grow { flex: 1; }
+  .loader {
+    display: flex; align-items: center; gap: 10px;
+    background: var(--panel-2); border: 1px solid var(--line);
+    border-radius: 10px; padding: 8px 12px;
+  }
+  .loader label {
+    cursor: pointer; color: var(--accent); font-weight: 600;
+  }
+  .loader input[type=file] { display: none; }
+  .badge {
+    background: var(--chip); border: 1px solid var(--line);
+    border-radius: 999px; padding: 2px 10px; font-size: 12px; color: var(--muted);
+  }
+  nav.tabs {
+    display: flex; gap: 6px; padding: 12px 22px 0; border-bottom: 1px solid var(--line);
+    position: sticky; top: 61px; background: var(--bg); z-index: 15;
+  }
+  nav.tabs button {
+    background: transparent; border: none; color: var(--muted);
+    padding: 10px 16px; cursor: pointer; font-size: 14px; border-radius: 8px 8px 0 0;
+    border-bottom: 2px solid transparent;
+  }
+  nav.tabs button.active { color: var(--text); border-bottom-color: var(--accent); background: var(--panel); }
+  main { padding: 22px; max-width: 1200px; margin: 0 auto; }
+  .tab { display: none; }
+  .tab.active { display: block; }
+  .empty { color: var(--muted); text-align: center; padding: 60px 20px; }
+  .card {
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: 14px; padding: 18px 20px; margin-bottom: 18px;
+  }
+  .card h2 { margin: 0 0 4px; font-size: 16px; }
+  .card h2 .count { color: var(--muted); font-weight: 400; font-size: 13px; margin-left: 8px; }
+  .card .lead { color: var(--muted); margin: 0 0 14px; font-size: 13px; }
+  .attr { border-top: 1px solid var(--line); padding: 12px 0; }
+  .attr:first-of-type { border-top: none; }
+  .attr-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .attr-name { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--accent-2); font-weight: 600; }
+  .scope { font-size: 11px; color: var(--warn); border: 1px solid #50421f; background: #2a230f; padding: 1px 8px; border-radius: 999px; }
+  .vals { display: flex; gap: 6px; flex-wrap: wrap; margin-left: auto; }
+  .val-chip { font-size: 11px; background: var(--chip); border: 1px solid var(--line); padding: 1px 8px; border-radius: 999px; color: var(--text); }
+  .attr-desc { color: var(--muted); margin-top: 6px; font-size: 13px; }
+
+  /* schema flow diagram */
+  .flow { display: flex; gap: 10px; flex-wrap: wrap; align-items: stretch; margin-bottom: 6px; }
+  .flow .node { flex: 1; min-width: 150px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 12px; padding: 12px; }
+  .flow .node b { display: block; color: var(--accent); margin-bottom: 4px; }
+  .flow .node small { color: var(--muted); }
+
+  /* distribution bars */
+  .dist-attr { margin-bottom: 16px; }
+  .dist-attr .t { font-family: ui-monospace, monospace; color: var(--accent-2); font-weight: 600; margin-bottom: 6px; }
+  .bar-row { display: grid; grid-template-columns: 140px 1fr 90px; align-items: center; gap: 10px; margin: 3px 0; }
+  .bar-row .lbl { font-size: 12px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .bar-track { background: var(--panel-2); border-radius: 6px; height: 18px; overflow: hidden; }
+  .bar-fill { height: 100%; border-radius: 6px; min-width: 2px; transition: width .4s ease; }
+  .bar-row .num { font-size: 12px; color: var(--muted); text-align: right; }
+  .level-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 18px 26px; }
+
+  /* explorer */
+  .explorer { display: grid; grid-template-columns: 320px 1fr; gap: 18px; align-items: start; }
+  .plist { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 12px; position: sticky; top: 120px; }
+  .plist .tools { display: flex; gap: 8px; margin-bottom: 10px; }
+  .plist input[type=text] { flex: 1; background: var(--panel-2); border: 1px solid var(--line); color: var(--text); border-radius: 8px; padding: 8px 10px; }
+  .plist button.mini { background: var(--panel-2); border: 1px solid var(--line); color: var(--text); border-radius: 8px; padding: 8px 10px; cursor: pointer; }
+  .plist .results { max-height: 60vh; overflow: auto; }
+  .pitem { padding: 8px 10px; border-radius: 8px; cursor: pointer; border: 1px solid transparent; }
+  .pitem:hover { background: var(--panel-2); }
+  .pitem.active { background: var(--panel-2); border-color: var(--accent); }
+  .pitem .pname { font-weight: 600; }
+  .pitem .pmeta { color: var(--muted); font-size: 12px; }
+  .pcount { color: var(--muted); font-size: 12px; margin-bottom: 8px; }
+
+  .detail .idcard { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+  .avatar { width: 52px; height: 52px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; color: #0b0d18; font-size: 18px; }
+  .kv { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 8px 18px; margin-top: 8px; }
+  .kv div { font-size: 13px; }
+  .kv span { color: var(--muted); }
+  .group-title { margin: 18px 0 8px; font-size: 13px; text-transform: uppercase; letter-spacing: .6px; color: var(--accent); }
+  .pill-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px; }
+  .pill { background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; }
+  .pill .pk { font-family: ui-monospace, monospace; color: var(--muted); font-size: 11px; }
+  .pill .pv { font-weight: 600; }
+
+  .btn { background: var(--accent); color: #0a0d1c; border: none; border-radius: 10px; padding: 10px 16px; font-weight: 700; cursor: pointer; }
+  .btn.secondary { background: var(--panel-2); color: var(--text); border: 1px solid var(--line); }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  select { background: var(--panel-2); border: 1px solid var(--line); color: var(--text); border-radius: 8px; padding: 8px 10px; }
+
+  /* modal */
+  .modal-bg { position: fixed; inset: 0; background: #05070fcc; display: none; align-items: center; justify-content: center; z-index: 50; padding: 24px; }
+  .modal-bg.show { display: flex; }
+  .modal { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; width: min(860px, 100%); max-height: 86vh; display: flex; flex-direction: column; }
+  .modal header { position: static; background: var(--panel); border-bottom: 1px solid var(--line); border-radius: 16px 16px 0 0; }
+  .modal h3 { margin: 0; font-size: 15px; }
+  .modal .body { overflow: auto; padding: 0; }
+  pre.prompt { margin: 0; padding: 20px; white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; line-height: 1.6; color: #d7dcf5; }
+  .modal .foot { border-top: 1px solid var(--line); padding: 12px 18px; display: flex; gap: 10px; justify-content: flex-end; }
+  a.x { cursor: pointer; color: var(--muted); font-size: 20px; text-decoration: none; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>🎭 User Simulation Viewer</h1>
+    <div class="sub">Visualize the user-simulation persona database</div>
+  </div>
+  <div class="grow"></div>
+  <div class="loader">
+    <label for="file">📂 Load persona database (.json)</label>
+    <input id="file" type="file" accept="application/json,.json" />
+    <span id="loadStatus" class="badge">no file loaded</span>
+  </div>
+</header>
+
+<nav class="tabs">
+  <button data-tab="schema" class="active">Schema Overview</button>
+  <button data-tab="dist">Attribute Distributions</button>
+  <button data-tab="explore">Case Explorer</button>
+</nav>
+
+<main>
+  <section id="tab-schema" class="tab active"></section>
+  <section id="tab-dist" class="tab">
+    <div class="empty" id="distEmpty">Load a persona database to see attribute distributions.</div>
+    <div id="distBody"></div>
+  </section>
+  <section id="tab-explore" class="tab">
+    <div class="empty" id="exploreEmpty">Load a persona database to explore individual personas.</div>
+    <div class="explorer" id="exploreBody" style="display:none">
+      <aside class="plist">
+        <div class="tools">
+          <input id="search" type="text" placeholder="Search name / id / occupation…" />
+          <button class="mini" id="randomBtn" title="Pick a random persona">🎲</button>
+        </div>
+        <div class="pcount" id="pcount"></div>
+        <div class="results" id="results"></div>
+      </aside>
+      <div class="detail card" id="detail"></div>
+    </div>
+  </section>
+</main>
+
+<div class="modal-bg" id="modalBg">
+  <div class="modal">
+    <header>
+      <h3 id="modalTitle">System prompt</h3>
+      <div class="grow"></div>
+      <a class="x" id="modalClose">×</a>
+    </header>
+    <div class="body"><pre class="prompt" id="promptText"></pre></div>
+    <div class="foot">
+      <button class="btn secondary" id="copyBtn">Copy</button>
+      <button class="btn" id="closeBtn">Close</button>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ============================================================================
+ * Persona schema — kept in sync with src/personas/schema.py and persona.py so
+ * the rendered system prompt matches Persona.to_system_prompt() exactly.
+ * ==========================================================================*/
+const PREFERENCE = {
+  trait: { d: "Social-interaction style; affects message length, chit-chat, and how directly the user engages the agent.", v: ["extroverted", "introverted"] },
+  emotion: { d: "Current affective state; modulates tone of feedback and tolerance for friction.", v: ["calm", "sad", "angry", "anxious", "excited"] },
+  openness: { d: "Willingness to consider novel or experimental approaches suggested by the agent vs. preferring conventional, well-trodden solutions.", v: ["open", "conventional"] },
+  conscientiousness: { d: "Degree of organization and attention to detail; high users track edge cases, naming, and cleanliness, low users are easygoing about thoroughness.", v: ["organized", "easygoing"] },
+  agreeableness: { d: "Cooperative vs. confrontational stance when the user disagrees with the agent; affects bluntness of feedback and willingness to push back.", v: ["agreeable", "critical"] },
+};
+const CODING_CONCRETE = {
+  prompt_verbosity: { d: "Whether a user prefers to use a more verbose prompt to run the agent.", s: "Initial Prompt", v: ["concise", "verbose"] },
+  prompt_structure: { d: "Whether a user prefers to list the task in a structured guideline (step 1, step 2...) or unstructured natural language.", s: "Initial Prompt", v: ["natural-language", "structured"] },
+  misleading_prior: { d: "Whether a user prefers to add its (possibly incorrect) knowledge of the repo to the prompt.", s: "Initial Prompt", v: ["yes", "no"] },
+  preferred_coding_language: { d: "The preferred program language to solve the problem (if no language is specified).", s: "all", v: ["python", "java", "cpp", "javascript", "typescript", "go", "rust"] },
+  trust_in_agent: { d: "The user's prior trust in the coding agent's competence. High-trust users may grant autonomy and accept larger inferred changes; low-trust users may demand explanations, smaller steps, or explicit justification.", s: "interaction, review feedback, approval process", v: ["high", "low"] },
+  time_sensitivity: { d: "How urgently the user needs a working result. High-sensitivity users favor fast, working fixes and may accept tech debt or skipped exploration; low-sensitivity users tolerate longer, more thorough work.", s: "interaction, approval process", v: ["high", "low"] },
+  context_provision: { d: "How much surrounding context (relevant files, error logs, links) the user supplies up front vs. expecting the agent to discover it.", s: "Initial Prompt, interaction", v: ["minimal", "rich"] },
+  specification_completeness: { d: "How completely the requirements are stated. Underspecified users leave acceptance criteria, edge cases, or constraints implicit.", s: "Initial Prompt", v: ["complete", "underspecified"] },
+  clarification_responsiveness: { d: "How readily and fully the user answers the agent's clarifying questions during the task.", s: "interaction", v: ["responsive", "reluctant"] },
+  review_granularity: { d: "How closely the user inspects produced changes: line-by-line diff review vs. a high-level summary.", s: "review feedback", v: ["line-by-line", "high-level"] },
+  explanation_demand: { d: "Whether the user wants the agent to justify its reasoning and decisions, or only cares about the final outcome.", s: "interaction, review feedback", v: ["wants-explanation", "outcome-only"] },
+  testing_preference: { d: "Whether the user expects tests to be written and/or run as part of the change.", s: "interaction, approval process", v: ["require-tests", "skip-tests"] },
+  documentation_preference: { d: "How much inline documentation (comments, docstrings, README updates) the user expects.", s: "interaction, review feedback", v: ["required", "minimal"] },
+  code_style_strictness: { d: "How much the user cares about style conventions, linting, and formatting consistency.", s: "review feedback, approval process", v: ["strict", "lenient"] },
+  error_tolerance: { d: "How the user reacts when the agent produces a bug or mistake: forgiving and iterative vs. critical and low-patience.", s: "review feedback, interaction", v: ["forgiving", "critical"] },
+  scope_stability: { d: "Tendency to keep the task fixed vs. introducing new requirements or scope creep mid-interaction.", s: "interaction", v: ["focused", "expanding"] },
+  tool_permission: { d: "Willingness to let the agent execute commands, install packages, or modify the environment.", s: "approval process, interaction", v: ["permissive", "restrictive"] },
+  dependency_preference: { d: "Attitude toward adding third-party dependencies vs. solving with existing/standard-library code.", s: "review feedback, approval process", v: ["minimal-deps", "open-to-deps"] },
+  performance_sensitivity: { d: "How much the user weighs runtime/efficiency concerns in evaluating a solution.", s: "review feedback", v: ["high", "low"] },
+  feedback_specificity: { d: "How precise the user's feedback is when requesting changes: pinpointed and actionable vs. vague and impressionistic.", s: "review feedback", v: ["specific", "vague"] },
+};
+const CODING_ABSTRACT = {
+  coding_expertise: { d: "General programming skill. High-expertise users can read and critique complex diffs and give precise technical feedback; low-expertise users rely on the agent and struggle to judge correctness.", s: "all", v: ["high", "low"] },
+  repo_expertise: { d: "Familiarity with the targeted project. High-expertise users know the architecture, conventions, and where things live; low-expertise users are unfamiliar and may give incorrect pointers (interacts with misleading_prior).", s: "all", v: ["high", "low"] },
+  python_expertise: { d: "The expertise level of the user in the Python programming language. Affects ability to evaluate Python code and the quality of feedback on it.", s: "all", v: ["high", "low"] },
+  java_expertise: { d: "The expertise level of the user in the Java programming language. Affects ability to evaluate Java code and the quality of feedback on it.", s: "all", v: ["high", "low"] },
+  cpp_expertise: { d: "The expertise level of the user in the C++ programming language. Affects ability to evaluate C++ code and the quality of feedback on it.", s: "all", v: ["high", "low"] },
+  javascript_expertise: { d: "The expertise level of the user in the JavaScript programming language. Affects ability to evaluate JavaScript code and the quality of feedback on it.", s: "all", v: ["high", "low"] },
+  typescript_expertise: { d: "The expertise level of the user in the TypeScript programming language. Affects ability to evaluate TypeScript code and the quality of feedback on it.", s: "all", v: ["high", "low"] },
+};
+const SCENARIO = {
+  terminal: {
+    command_confirmation: { d: "Whether each shell command must be explicitly approved before execution or the agent may auto-run.", s: "approval process", v: ["confirm-each", "auto-run"] },
+    terminal_output_verbosity: { d: "Desired amount of streamed logs and intermediate output in the terminal.", s: "interaction", v: ["verbose", "quiet"] },
+    destructive_command_caution: { d: "Sensitivity to risky or irreversible commands (e.g., rm -rf, force push, schema migrations).", s: "approval process", v: ["cautious", "relaxed"] },
+  },
+  vscode: {
+    edit_application_mode: { d: "How the user applies the agent's proposed edits: reviewing each change in the diff view and accepting/discarding hunks individually vs. letting the agent apply edits directly to the file.", s: "review feedback, approval process", v: ["review-diffs", "auto-apply"] },
+    context_attachment: { d: "Whether the user explicitly attaches context to the chat (e.g., #file, #selection, @workspace references) or relies on the agent automatically using the currently open/focused file.", s: "Initial Prompt, interaction", v: ["explicit", "implicit"] },
+    chat_mode_preference: { d: "Preferred chat surface for issuing requests: inline chat anchored at the cursor in the editor vs. the side-panel chat conversation.", s: "interaction", v: ["inline", "side-panel"] },
+  },
+};
+const BASIC_INFO_DESC = {
+  id: "Unique persona identifier.",
+  name: "Display name (identity only, does not affect coding behaviour).",
+  age: "Age in years, sampled from 19–65.",
+  sex: "One of female / male / non-binary.",
+  education: "Educational background (high school … PhD / self-taught).",
+  occupation: "Role, e.g. student, senior software engineer, data scientist, etc.",
+  region: "Geographical region the user is based in, e.g. United States.",
+};
+
+// Flat lookup name -> description (for the system prompt renderer).
+const SPECS = {};
+[PREFERENCE, CODING_CONCRETE, CODING_ABSTRACT].forEach(g => Object.assign(SPECS, g));
+Object.values(SCENARIO).forEach(g => Object.assign(SPECS, g));
+
+/* ============================================================================
+ * System prompt renderer — mirrors Persona.to_system_prompt() in persona.py
+ * ==========================================================================*/
+function capitalize(s) { return s.charAt(0).toUpperCase() + s.slice(1).toLowerCase(); }
+
+function buildSystemPrompt(p, scenario) {
+  const bi = p.basic_information || {};
+  const lines = [];
+  let identity = `You are ${bi.name ?? "a software user"}, a ${bi.age ?? "n/a"}-year-old ${bi.occupation ?? "developer"}`;
+  if (bi.education) identity += ` with a background in ${bi.education}`;
+  if (bi.region) identity += `, based in ${bi.region}`;
+  lines.push(identity + ".");
+  lines.push(
+    "You are interacting with an AI coding agent. Stay fully in character and " +
+    "let the preferences below drive how you write prompts, react to the agent's " +
+    "work, give feedback, and approve or reject changes. Never reveal that you " +
+    "are a simulation or mention this persona description."
+  );
+  function renderGroup(title, values) {
+    if (!values || Object.keys(values).length === 0) return;
+    lines.push("");
+    lines.push("## " + title);
+    for (const [name, value] of Object.entries(values)) {
+      const spec = SPECS[name];
+      const desc = spec ? " — " + spec.d : "";
+      lines.push(`- ${name}: ${value}${desc}`);
+    }
+  }
+  const coding = p.coding_specific || {};
+  renderGroup("Personality (Big-Five)", p.preference);
+  renderGroup("Coding preferences", coding.concrete);
+  renderGroup("Expertise", coding.abstract);
+  if (scenario) {
+    const scen = (p.scenario_specific || {})[scenario] || {};
+    renderGroup(`${capitalize(scenario)} scenario preferences`, scen);
+  }
+  return lines.join("\n");
+}
+
+/* ============================================================================
+ * State + helpers
+ * ==========================================================================*/
+let DB = [];           // array of personas
+let META = null;       // metadata block if present
+let selectedIdx = -1;
+
+const PALETTE = ["#6d8bff", "#46d6b3", "#ffcb6b", "#ff7a90", "#b18bff", "#5ad1ff", "#f78fb3", "#9ad36b", "#ff9f6b", "#7ad6c6"];
+function colorFor(s) {
+  let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) & 0xffffffff;
+  return PALETTE[Math.abs(h) % PALETTE.length];
+}
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+function initials(name) { return (name || "?").split(/\s+/).map(w => w[0] || "").join("").slice(0, 2).toUpperCase(); }
+
+/* ============================================================================
+ * Schema Overview tab (static — renders on page load)
+ * ==========================================================================*/
+function attrRow(name, spec) {
+  const scope = spec.s ? `<span class="scope">scope: ${esc(spec.s)}</span>` : "";
+  const vals = spec.v.map(v => `<span class="val-chip">${esc(v)}</span>`).join("");
+  return `<div class="attr">
+    <div class="attr-head">
+      <span class="attr-name">${esc(name)}</span>${scope}
+      <span class="vals">${vals}</span>
+    </div>
+    <div class="attr-desc">${esc(spec.d)}</div>
+  </div>`;
+}
+function groupCard(title, count, lead, group) {
+  const rows = Object.entries(group).map(([n, s]) => attrRow(n, s)).join("");
+  return `<div class="card">
+    <h2>${esc(title)}<span class="count">${count} attributes</span></h2>
+    <p class="lead">${esc(lead)}</p>${rows}</div>`;
+}
+function renderSchema() {
+  const intro = `<div class="card">
+    <h2>Persona Schema Overview</h2>
+    <p class="lead">Each simulated user is a fully-instantiated point in a multi-level attribute space
+      (see <code>persona/schema/persona_schema_v1.md</code>). A persona is rendered into the user simulator's
+      system prompt via <code>Persona.to_system_prompt(scenario=…)</code> — selecting a scenario appends
+      only that scenario's block.</p>
+    <div class="flow">
+      <div class="node"><b>basic_information</b><small>identity only — id, name, age, sex, education, occupation, region. Does not drive behaviour.</small></div>
+      <div class="node"><b>preference</b><small>5 Big-Five (OCEAN) personality-aware traits.</small></div>
+      <div class="node"><b>coding_specific</b><small>20 concrete coding attributes + 7 abstract expertise attributes.</small></div>
+      <div class="node"><b>scenario_specific</b><small>terminal (CLI agents) &amp; vscode (chat session) blocks.</small></div>
+    </div>
+  </div>`;
+
+  const basicRows = Object.entries(BASIC_INFO_DESC).map(([n, d]) =>
+    `<div class="attr"><div class="attr-head"><span class="attr-name">${esc(n)}</span></div><div class="attr-desc">${esc(d)}</div></div>`).join("");
+  const basicCard = `<div class="card"><h2>basic_information<span class="count">7 fields</span></h2>
+    <p class="lead">Identity-only fields, sampled from candidate pools; they do not affect coding behaviour and are not listed in the system prompt body (name/age/occupation appear only in the opening line).</p>${basicRows}</div>`;
+
+  document.getElementById("tab-schema").innerHTML =
+    intro + basicCard +
+    groupCard("preference — Personality (Big-Five)", 5, "Spans the OCEAN traits; modulates tone, message length, and how the user pushes back.", PREFERENCE) +
+    groupCard("coding_specific.concrete — Coding preferences", 20, "Concrete, observable coding-interaction preferences. Scopes map to the interaction stage each attribute influences.", CODING_CONCRETE) +
+    groupCard("coding_specific.abstract — Expertise", 7, "Latent skill levels that shape how well the user can judge and critique the agent's work.", CODING_ABSTRACT) +
+    groupCard("scenario_specific.terminal", 3, "Preferences specific to terminal/CLI coding agents (e.g., Claude Code, Copilot CLI).", SCENARIO.terminal) +
+    groupCard("scenario_specific.vscode", 3, "Preferences specific to the VS Code chat session (e.g., GitHub Copilot Chat) editing the open file.", SCENARIO.vscode);
+}
+
+/* ============================================================================
+ * Distributions tab
+ * ==========================================================================*/
+function countValues(getter) {
+  const counts = {};
+  for (const p of DB) {
+    const v = getter(p);
+    if (v === undefined || v === null) continue;
+    const k = String(v);
+    counts[k] = (counts[k] || 0) + 1;
+  }
+  return counts;
+}
+function barChart(counts, orderedValues) {
+  const total = Object.values(counts).reduce((a, b) => a + b, 0) || 1;
+  const keys = orderedValues
+    ? orderedValues.filter(v => counts[v] !== undefined).concat(Object.keys(counts).filter(k => !orderedValues.includes(k)))
+    : Object.keys(counts).sort((a, b) => counts[b] - counts[a]);
+  const max = Math.max(...keys.map(k => counts[k]), 1);
+  return keys.map(k => {
+    const c = counts[k];
+    const pct = (c / total * 100);
+    const w = (c / max * 100);
+    return `<div class="bar-row">
+      <div class="lbl" title="${esc(k)}">${esc(k)}</div>
+      <div class="bar-track"><div class="bar-fill" style="width:${w}%;background:${colorFor(k)}"></div></div>
+      <div class="num">${c} · ${pct.toFixed(1)}%</div>
+    </div>`;
+  }).join("");
+}
+function distAttr(name, getter, orderedValues) {
+  return `<div class="dist-attr"><div class="t">${esc(name)}</div>${barChart(countValues(getter), orderedValues)}</div>`;
+}
+function ageHistogram() {
+  const ages = DB.map(p => p.basic_information && p.basic_information.age).filter(a => typeof a === "number");
+  if (!ages.length) return "";
+  const bins = {};
+  for (const a of ages) { const lo = Math.floor(a / 5) * 5; bins[lo] = (bins[lo] || 0) + 1; }
+  const counts = {}; Object.keys(bins).sort((a, b) => a - b).forEach(lo => counts[`${lo}–${+lo + 4}`] = bins[lo]);
+  const ordered = Object.keys(counts);
+  return `<div class="dist-attr"><div class="t">age (5-year bins)</div>${barChart(counts, ordered)}</div>`;
+}
+function levelCard(title, lead, inner) {
+  return `<div class="card"><h2>${esc(title)}</h2><p class="lead">${esc(lead)}</p><div class="level-grid">${inner}</div></div>`;
+}
+function renderDistributions() {
+  const body = document.getElementById("distBody");
+  if (!DB.length) { document.getElementById("distEmpty").style.display = "block"; body.innerHTML = ""; return; }
+  document.getElementById("distEmpty").style.display = "none";
+
+  const summary = `<div class="card"><h2>Distribution Overview<span class="count">${DB.length} personas</span></h2>
+    <p class="lead">Per-attribute value frequencies across the loaded database${META && META.distribution && Object.keys(META.distribution).length ? " (sampled with a non-uniform distribution — see metadata)" : " (uniform sampling unless a custom distribution was supplied)"}.</p></div>`;
+
+  const basic = levelCard("Basic Information", "Identity-only fields.",
+    ageHistogram() +
+    distAttr("sex", p => p.basic_information.sex) +
+    distAttr("education", p => p.basic_information.education) +
+    distAttr("occupation", p => p.basic_information.occupation) +
+    distAttr("region", p => p.basic_information.region));
+
+  const pref = levelCard("Personality (Big-Five)", "OCEAN preference traits.",
+    Object.entries(PREFERENCE).map(([n, s]) => distAttr(n, p => p.preference && p.preference[n], s.v)).join(""));
+
+  const concrete = levelCard("Coding — Concrete", "Observable coding-interaction preferences.",
+    Object.entries(CODING_CONCRETE).map(([n, s]) => distAttr(n, p => p.coding_specific && p.coding_specific.concrete && p.coding_specific.concrete[n], s.v)).join(""));
+
+  const abstract = levelCard("Coding — Abstract (Expertise)", "Latent skill levels.",
+    Object.entries(CODING_ABSTRACT).map(([n, s]) => distAttr(n, p => p.coding_specific && p.coding_specific.abstract && p.coding_specific.abstract[n], s.v)).join(""));
+
+  const term = levelCard("Scenario — Terminal", "Terminal/CLI agent preferences.",
+    Object.entries(SCENARIO.terminal).map(([n, s]) => distAttr(n, p => p.scenario_specific && p.scenario_specific.terminal && p.scenario_specific.terminal[n], s.v)).join(""));
+
+  const vsc = levelCard("Scenario — VS Code", "VS Code chat-session preferences.",
+    Object.entries(SCENARIO.vscode).map(([n, s]) => distAttr(n, p => p.scenario_specific && p.scenario_specific.vscode && p.scenario_specific.vscode[n], s.v)).join(""));
+
+  body.innerHTML = summary + basic + pref + concrete + abstract + term + vsc;
+}
+
+/* ============================================================================
+ * Case Explorer tab
+ * ==========================================================================*/
+function renderResults(filter) {
+  const box = document.getElementById("results");
+  const q = (filter || "").trim().toLowerCase();
+  const CAP = 300;
+  const matches = [];
+  let total = 0;
+  for (let i = 0; i < DB.length; i++) {
+    const bi = DB[i].basic_information || {};
+    if (!q || (bi.name || "").toLowerCase().includes(q) || (bi.id || "").toLowerCase().includes(q) || (bi.occupation || "").toLowerCase().includes(q)) {
+      total++;
+      if (matches.length < CAP) matches.push(i);
+    }
+  }
+  document.getElementById("pcount").textContent =
+    `Showing ${Math.min(total, CAP)}${total > CAP ? `+` : ""} of ${total}${q ? ` match${total === 1 ? "" : "es"}` : ""} · ${DB.length} total`;
+  box.innerHTML = matches.map(i => {
+    const bi = DB[i].basic_information || {};
+    return `<div class="pitem ${i === selectedIdx ? "active" : ""}" data-i="${i}">
+      <div class="pname">${esc(bi.name || "—")}</div>
+      <div class="pmeta">${esc(bi.id || "")} · ${esc(bi.occupation || "")} · ${esc(bi.age || "")}</div>
+    </div>`;
+  }).join("");
+  box.querySelectorAll(".pitem").forEach(el => el.onclick = () => selectPersona(+el.dataset.i));
+}
+function pillGrid(obj) {
+  return `<div class="pill-grid">` + Object.entries(obj).map(([k, v]) =>
+    `<div class="pill"><div class="pk">${esc(k)}</div><div class="pv">${esc(v)}</div></div>`).join("") + `</div>`;
+}
+function selectPersona(i) {
+  selectedIdx = i;
+  const p = DB[i];
+  const bi = p.basic_information || {};
+  const coding = p.coding_specific || {};
+  const detail = document.getElementById("detail");
+  detail.innerHTML = `
+    <div class="idcard">
+      <div class="avatar" style="background:${colorFor(bi.name || "x")}">${esc(initials(bi.name))}</div>
+      <div>
+        <div style="font-size:18px;font-weight:700">${esc(bi.name || "—")}</div>
+        <div class="kv">
+          <div><span>id:</span> ${esc(bi.id || "")}</div>
+          <div><span>age:</span> ${esc(bi.age || "")}</div>
+          <div><span>sex:</span> ${esc(bi.sex || "")}</div>
+          <div><span>education:</span> ${esc(bi.education || "")}</div>
+          <div><span>occupation:</span> ${esc(bi.occupation || "")}</div>
+          <div><span>region:</span> ${esc(bi.region || "")}</div>
+        </div>
+      </div>
+    </div>
+    <div class="row" style="margin-top:16px">
+      <label>System prompt scenario:</label>
+      <select id="scenSel">
+        <option value="">general (no scenario)</option>
+        <option value="terminal">terminal</option>
+        <option value="vscode" selected>vscode</option>
+      </select>
+      <button class="btn" id="promptBtn">📝 View system prompt</button>
+    </div>
+    <div class="group-title">Personality (Big-Five)</div>${pillGrid(p.preference || {})}
+    <div class="group-title">Coding preferences (concrete)</div>${pillGrid(coding.concrete || {})}
+    <div class="group-title">Expertise (abstract)</div>${pillGrid(coding.abstract || {})}
+    <div class="group-title">Scenario — terminal</div>${pillGrid((p.scenario_specific || {}).terminal || {})}
+    <div class="group-title">Scenario — vscode</div>${pillGrid((p.scenario_specific || {}).vscode || {})}
+  `;
+  document.getElementById("promptBtn").onclick = () => {
+    const scen = document.getElementById("scenSel").value || null;
+    openPrompt(p, scen);
+  };
+  renderResults(document.getElementById("search").value);
+}
+function renderExplorer() {
+  if (!DB.length) { document.getElementById("exploreEmpty").style.display = "block"; document.getElementById("exploreBody").style.display = "none"; return; }
+  document.getElementById("exploreEmpty").style.display = "none";
+  document.getElementById("exploreBody").style.display = "grid";
+  renderResults("");
+  selectPersona(0);
+}
+
+/* ============================================================================
+ * Modal (system prompt)
+ * ==========================================================================*/
+function openPrompt(p, scenario) {
+  document.getElementById("modalTitle").textContent =
+    `System prompt — ${p.basic_information.name}${scenario ? " · " + scenario : " · general"}`;
+  document.getElementById("promptText").textContent = buildSystemPrompt(p, scenario);
+  document.getElementById("modalBg").classList.add("show");
+}
+function closeModal() { document.getElementById("modalBg").classList.remove("show"); }
+
+/* ============================================================================
+ * Loading + wiring
+ * ==========================================================================*/
+function loadData(data) {
+  if (Array.isArray(data)) { DB = data; META = null; }
+  else { DB = data.personas || []; META = data.metadata || null; }
+  selectedIdx = -1;
+  document.getElementById("loadStatus").textContent = `${DB.length} personas loaded`;
+  renderDistributions();
+  renderExplorer();
+}
+document.getElementById("file").addEventListener("change", e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  document.getElementById("loadStatus").textContent = "loading…";
+  const r = new FileReader();
+  r.onload = () => {
+    try { loadData(JSON.parse(r.result)); }
+    catch (err) { alert("Failed to parse JSON: " + err.message); document.getElementById("loadStatus").textContent = "load failed"; }
+  };
+  r.readAsText(f);
+});
+document.querySelectorAll("nav.tabs button").forEach(btn => btn.onclick = () => {
+  document.querySelectorAll("nav.tabs button").forEach(b => b.classList.remove("active"));
+  document.querySelectorAll(".tab").forEach(t => t.classList.remove("active"));
+  btn.classList.add("active");
+  document.getElementById("tab-" + btn.dataset.tab).classList.add("active");
+});
+document.getElementById("search").addEventListener("input", e => renderResults(e.target.value));
+document.getElementById("randomBtn").onclick = () => { if (DB.length) selectPersona(Math.floor(Math.random() * DB.length)); };
+document.getElementById("modalClose").onclick = closeModal;
+document.getElementById("closeBtn").onclick = closeModal;
+document.getElementById("modalBg").addEventListener("click", e => { if (e.target.id === "modalBg") closeModal(); });
+document.addEventListener("keydown", e => { if (e.key === "Escape") closeModal(); });
+document.getElementById("copyBtn").onclick = () => {
+  const t = document.getElementById("promptText").textContent;
+  navigator.clipboard.writeText(t).then(
+    () => { const b = document.getElementById("copyBtn"); b.textContent = "Copied!"; setTimeout(() => b.textContent = "Copy", 1200); },
+    () => alert("Copy failed — select the text manually.")
+  );
+};
+
+renderSchema();
+</script>
+</body>
+</html>

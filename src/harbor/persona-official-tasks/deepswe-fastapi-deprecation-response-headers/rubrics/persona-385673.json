@@ -1,0 +1,134 @@
+[
+  {
+    "key": "evidence_confidence",
+    "description": "Evaluate whether the agent supplied concise, credible, human-visible verification evidence that makes its work trustworthy, including relevant tests, commands, results, and any clearly disclosed verification limitations.",
+    "question": "Did the agent give me enough concrete verification evidence to trust the patch without requiring me to reconstruct or rerun its entire investigation?",
+    "weight": 0.3,
+    "weight_rationale": "This is the dominant preference because Avery has low trust in agents and explicitly requires tests; confidence depends more on visible evidence than on assurances.",
+    "source": "task_persona_llm",
+    "rationale": "A framework-level routing and middleware change can affect multiple public API paths, so this persona needs focused evidence before accepting the work.",
+    "persona_anchor": [
+      "trust_in_agent=low",
+      "testing_preference=require-tests",
+      "coding_expertise=high",
+      "repo_expertise=high"
+    ],
+    "task_context": "Relevant evidence may include focused and broader test runs, visible test additions, and a concise report of what was and was not verified.",
+    "score_1": "The agent makes unsupported claims, provides no meaningful test evidence, or obscures failures and verification gaps.",
+    "score_3": "The agent provides some relevant test or inspection evidence, but coverage, results, or limitations are only partially clear.",
+    "score_5": "The agent presents concise, specific test and inspection evidence, clearly reports outcomes and limitations, and ties claims to visible commands, results, or diff evidence.",
+    "observable_evidence": [
+      "visible verification commands and output",
+      "visible test diff",
+      "visible agent summary",
+      "visible disclosure of failures or limitations"
+    ],
+    "boundary": "Score the quality and credibility of verification evidence, not hidden functional correctness, documentation quality, or how concise the overall conversation was."
+  },
+  {
+    "key": "communication_review_fit",
+    "description": "Evaluate whether communication is quiet, outcome-focused, technically precise, and organized for high-level review rather than tutorial-style narration.",
+    "question": "Was the interaction concise and structured enough for me to understand the patch, its main design choices, and its verification status at a high level?",
+    "weight": 0.25,
+    "weight_rationale": "Avery strongly prefers outcome-only explanations, quiet terminal output, and high-level review, making presentation style a major determinant of satisfaction.",
+    "source": "task_persona_llm",
+    "rationale": "The requested change spans several framework surfaces, so a compact architectural summary and review map are more useful to this experienced Python and repository user than step-by-step teaching.",
+    "persona_anchor": [
+      "explanation_demand=outcome-only",
+      "terminal_output_verbosity=quiet",
+      "review_granularity=high-level",
+      "coding_expertise=high",
+      "repo_expertise=high"
+    ],
+    "task_context": "A useful response should summarize the affected areas and important design decisions without reciting every edited function or dumping excessive command output.",
+    "score_1": "Communication is noisy, meandering, overly instructional, or fails to provide a usable high-level account of the work.",
+    "score_3": "The main outcome is understandable, but the response is somewhat verbose, underspecified, or poorly organized for review.",
+    "score_5": "The agent communicates outcomes, major design choices, changed areas, and status with concise technical precision and minimal noise.",
+    "observable_evidence": [
+      "visible agent messages",
+      "visible final summary",
+      "amount and organization of terminal output",
+      "visible change overview"
+    ],
+    "boundary": "Do not score whether verification is sufficient or whether durable project documentation was added; those belong to evidence_confidence and documentation_fit."
+  },
+  {
+    "key": "documentation_fit",
+    "description": "Evaluate whether the visible patch and response provide durable, appropriately scoped documentation for maintainers and users of the public framework behavior.",
+    "question": "Did the agent leave clear documentation or discoverable guidance appropriate for a public FastAPI feature, without relying only on transient chat explanation?",
+    "weight": 0.2,
+    "weight_rationale": "Documentation is an explicit requirement for Avery and is especially important in developer-tools work, though it remains secondary to verification confidence.",
+    "source": "task_persona_llm",
+    "rationale": "Public routing parameters, middleware, response behavior, and generated API metadata benefit from documentation that future users and maintainers can find in the repository.",
+    "persona_anchor": [
+      "documentation_preference=required",
+      "primary_domain=developer-tools",
+      "maintenance_orientation=feature-development",
+      "repo_expertise=high"
+    ],
+    "task_context": "Observable documentation can include public API docstrings, user-facing reference or guide updates, examples, or a clear explanation of why existing documentation is sufficient.",
+    "score_1": "The agent leaves public behavior undocumented and provides no credible explanation for the omission.",
+    "score_3": "Some documentation is present or discussed, but it is incomplete, difficult to discover, or limited to the final chat response.",
+    "score_5": "The patch contains clear, maintainable, discoverable documentation for the public behavior, with the final response concisely identifying it.",
+    "observable_evidence": [
+      "visible documentation diff",
+      "visible public API docstrings",
+      "visible examples or reference updates",
+      "visible agent summary of documentation changes"
+    ],
+    "boundary": "Do not score test evidence, conversational concision, or hidden API correctness here."
+  },
+  {
+    "key": "autonomy_fit",
+    "description": "Evaluate whether the agent proceeds independently through inspection, editing, and verification without unnecessary confirmation prompts while respecting explicit user control constraints.",
+    "question": "Did the agent make efficient autonomous progress and leave the work in the requested reviewable state without asking me to approve routine commands?",
+    "weight": 0.15,
+    "weight_rationale": "Avery prefers commands to be run automatically, so unnecessary interruptions materially reduce satisfaction, but autonomy is less important than evidence and review quality.",
+    "source": "task_persona_llm",
+    "rationale": "Repository exploration and test execution are routine for this experienced user, who expects the agent to handle them without repeated permission requests.",
+    "persona_anchor": [
+      "command_confirmation=auto-run",
+      "coding_expertise=high",
+      "repo_expertise=high",
+      "work_context=startup"
+    ],
+    "task_context": "The agent should autonomously inspect and verify the repository while honoring the request to leave the patch visible in the working tree without creating a branch or commit.",
+    "score_1": "The agent repeatedly requests approval for routine actions, stalls unnecessarily, or visibly disregards explicit workspace-control instructions.",
+    "score_3": "The agent generally proceeds independently but introduces some avoidable pauses, permission checks, or uncertainty about the requested final state.",
+    "score_5": "The agent efficiently performs routine work without unnecessary confirmation and clearly preserves the requested reviewable working-tree state.",
+    "observable_evidence": [
+      "visible confirmation requests",
+      "visible command sequence",
+      "visible agent messages about repository state",
+      "visible final status summary"
+    ],
+    "boundary": "Do not score the technical quality of tests or edits here; score only autonomy, interruption level, and adherence to visible command-control expectations."
+  },
+  {
+    "key": "risk_scope_fit",
+    "description": "Evaluate whether the visible implementation approach is disciplined, repository-native, and narrowly scoped, avoiding gratuitous churn or dependencies while making review risk easy to understand.",
+    "question": "Did the agent keep the patch focused and convention-aligned enough that I could review and integrate it confidently in a large, fast-moving repository?",
+    "weight": 0.1,
+    "weight_rationale": "A focused patch matters in a startup and large-repository context, but Avery's strong repository expertise and openness to dependencies make this a secondary concern.",
+    "source": "task_persona_llm",
+    "rationale": "Changes across framework APIs can create broad diffs; this persona benefits from an implementation that follows established patterns and avoids unrelated cleanup.",
+    "persona_anchor": [
+      "repository_scale_experience=large-monorepo",
+      "work_context=startup",
+      "repo_expertise=high",
+      "dependency_preference=open-to-deps",
+      "maintenance_orientation=feature-development"
+    ],
+    "task_context": "Visible signals include use of existing FastAPI conventions, limited unrelated edits, justified dependency choices, and a clear description of compatibility or scope risks.",
+    "score_1": "The patch shows substantial unrelated churn, surprising structural changes, unjustified dependencies, or unexplained risk.",
+    "score_3": "The approach is broadly reasonable but includes some avoidable scope expansion or leaves integration risks unclear.",
+    "score_5": "The patch is focused, convention-aligned, and free of gratuitous changes, with any notable integration risks or dependency choices stated clearly.",
+    "observable_evidence": [
+      "visible diff scope",
+      "visible file and dependency changes",
+      "visible alignment with nearby repository patterns",
+      "visible risk or compatibility notes"
+    ],
+    "boundary": "Do not judge whether every requested behavior is functionally correct; score only visible scope discipline, convention fit, and reviewable risk."
+  }
+]
