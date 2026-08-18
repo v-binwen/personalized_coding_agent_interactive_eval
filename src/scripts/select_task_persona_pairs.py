@@ -7,8 +7,10 @@ import gzip
 import hashlib
 import heapq
 import json
+import math
 import re
 import sys
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
@@ -25,6 +27,10 @@ DEFAULT_PERSONA_DB = REPO_TOP / "persona/persona_data/generated/persona-v1-seed-
 SWE_ROOT = REPO_TOP / "src/harbor/swebench-verified-raw/swe-bench-verified"
 DEEPSWE_ROOT = REPO_TOP / "src/harbor/deepswe-raw/tasks"
 DEFAULT_OUT_PREFIX = REPO_TOP / "paper_material/task_persona_pair_selection"
+SOURCE_LABELS = {
+    "swebench": "SWE-bench Verified",
+    "deepswe": "DeepSWE",
+}
 
 
 DOMAIN_KEYWORDS = {
@@ -343,6 +349,22 @@ TASK_TYPE_ALIASES = {
     "explanation": {"explanation", "code-review"},
 }
 
+PERSONA_DIVERSITY_FIELDS = (
+    "role_family",
+    "primary_domain",
+    "primary_ecosystem",
+    "seniority",
+)
+INTERACTION_DIVERSITY_FIELDS = (
+    "testing_preference",
+    "trust_in_agent",
+    "explanation_demand",
+    "review_granularity",
+    "command_confirmation",
+    "terminal_output_verbosity",
+)
+COUNTERFACTUAL_ATTRIBUTES = set(INTERACTION_DIVERSITY_FIELDS)
+
 
 @dataclass(frozen=True)
 class TaskProfile:
@@ -542,6 +564,122 @@ def load_tasks(sources: set[str], pool: str, top_swe: int, top_deepswe: int) -> 
         tasks.extend(deepswe if pool == "all" else deepswe[:top_deepswe])
     tasks.sort(key=lambda t: (-t.selection_score, t.source, t.task_id))
     return tasks
+
+
+def _balanced_source_quotas(
+    tasks: list[TaskProfile],
+    target: int,
+    requested: dict[str, int] | None = None,
+) -> dict[str, int]:
+    available = Counter(task.source for task in tasks)
+    if requested:
+        if sum(max(0, int(count)) for count in requested.values()) > target:
+            raise ValueError("requested source quotas exceed --target-pairs")
+        unknown = sorted(set(requested) - set(available))
+        if unknown:
+            raise ValueError(f"requested source quota has no available tasks: {', '.join(unknown)}")
+        quotas = {
+            source: min(available.get(source, 0), max(0, int(count)))
+            for source, count in requested.items()
+            if source in available
+        }
+    else:
+        quotas = {source: 0 for source in sorted(available)}
+
+    remaining = min(target, len(tasks)) - sum(quotas.values())
+    while remaining > 0:
+        candidates = [
+            source
+            for source in sorted(available)
+            if quotas.get(source, 0) < available[source]
+        ]
+        if not candidates:
+            break
+        source = min(
+            candidates,
+            key=lambda name: (
+                quotas.get(name, 0) / available[name],
+                quotas.get(name, 0),
+                name,
+            ),
+        )
+        quotas[source] = quotas.get(source, 0) + 1
+        remaining -= 1
+    return quotas
+
+
+def select_diverse_tasks(
+    tasks: list[TaskProfile],
+    target: int,
+    *,
+    max_per_repo: int = 2,
+    diversity_weight: float = 12.0,
+    source_quotas: dict[str, int] | None = None,
+) -> list[TaskProfile]:
+    """Select a high-quality task set while discouraging repeated strata."""
+    if target <= 0:
+        return list(tasks)
+    quotas = _balanced_source_quotas(tasks, target, source_quotas)
+    if target >= len(tasks):
+        return list(tasks)
+    selected: list[TaskProfile] = []
+    remaining = list(tasks)
+    counts: dict[str, Counter[str]] = {
+        "source": Counter(),
+        "repo": Counter(),
+        "language": Counter(),
+        "task_kind": Counter(),
+        "category": Counter(),
+        "tag": Counter(),
+    }
+
+    def utility(task: TaskProfile) -> tuple[float, int, str]:
+        novelty = (
+            2.0 / (1 + counts["repo"][task.repo])
+            + 1.5 / (1 + counts["language"][task.language])
+            + 2.5 / (1 + counts["task_kind"][task.task_kind])
+            + 1.0 / (1 + counts["category"][task.category])
+        )
+        informative_tags = sorted(task.tags - LANGUAGE_TAGS)
+        if informative_tags:
+            novelty += sum(
+                0.5 / (1 + counts["tag"][tag])
+                for tag in informative_tags[:5]
+            )
+        return (
+            task.selection_score + diversity_weight * novelty,
+            task.ux_gap_score,
+            task.task_id,
+        )
+
+    while remaining and len(selected) < target:
+        eligible = [
+            task
+            for task in remaining
+            if counts["source"][task.source] < quotas.get(task.source, 0)
+            and (
+                max_per_repo <= 0
+                or counts["repo"][task.repo] < max_per_repo
+            )
+        ]
+        if not eligible:
+            eligible = [
+                task
+                for task in remaining
+                if counts["source"][task.source] < quotas.get(task.source, 0)
+            ]
+        if not eligible:
+            break
+        chosen = max(eligible, key=utility)
+        selected.append(chosen)
+        remaining.remove(chosen)
+        counts["source"][chosen.source] += 1
+        counts["repo"][chosen.repo] += 1
+        counts["language"][chosen.language] += 1
+        counts["task_kind"][chosen.task_kind] += 1
+        counts["category"][chosen.category] += 1
+        counts["tag"].update(chosen.tags - LANGUAGE_TAGS)
+    return selected
 
 
 def persona_id(record: dict) -> str:
@@ -1024,6 +1162,38 @@ def build_pairs(
     return pairs, persona_count
 
 
+def select_diverse_matchable_pairs(
+    tasks: list[TaskProfile],
+    pairs: list[dict],
+    target: int,
+    *,
+    minimum_match_score: int,
+    max_per_repo: int,
+    diversity_weight: float,
+    source_quotas: dict[str, int] | None,
+) -> tuple[list[TaskProfile], list[dict]]:
+    """Apply task diversity only after excluding tasks without a viable persona."""
+    matchable_ids = {
+        pair["task"]["task_id"]
+        for pair in pairs
+        if int(((pair.get("best_persona") or {}).get("match_score") or 0))
+        >= minimum_match_score
+    }
+    matchable_tasks = [task for task in tasks if task.task_id in matchable_ids]
+    selected_tasks = select_diverse_tasks(
+        matchable_tasks,
+        target,
+        max_per_repo=max_per_repo,
+        diversity_weight=diversity_weight,
+        source_quotas=source_quotas,
+    )
+    selected_ids = {task.task_id for task in selected_tasks}
+    return (
+        selected_tasks,
+        [pair for pair in pairs if pair["task"]["task_id"] in selected_ids],
+    )
+
+
 def candidate_persona_id(candidate: dict) -> str:
     return ((candidate.get("persona") or {}).get("persona_id") or "").strip()
 
@@ -1040,7 +1210,13 @@ def viable_assignment_candidates(pair: dict, score_window: int, minimum_match_sc
     return viable
 
 
-def apply_assignment(pair: dict, selected: dict | None, used: set[str]) -> dict:
+def apply_assignment(
+    pair: dict,
+    selected: dict | None,
+    used: set[str],
+    *,
+    cap_fallback: bool = False,
+) -> dict:
     if selected:
         pid = candidate_persona_id(selected)
         duplicate = bool(pid in used)
@@ -1050,12 +1226,61 @@ def apply_assignment(pair: dict, selected: dict | None, used: set[str]) -> dict:
         pair["selected_match_score"] = selected["match_score"]
         pair["selected_pair_score"] = pair["task"]["selection_score"] + selected["match_score"]
         pair["selected_persona_duplicate"] = duplicate
+        pair["selected_diversity_cap_fallback"] = cap_fallback
+        pair["selected_match_score_drop"] = (
+            int((pair.get("best_persona") or {}).get("match_score") or 0)
+            - int(selected.get("match_score") or 0)
+        )
     else:
         pair["selected_persona"] = None
         pair["selected_match_score"] = None
         pair["selected_pair_score"] = pair["task"]["selection_score"]
         pair["selected_persona_duplicate"] = False
+        pair["selected_diversity_cap_fallback"] = False
+        pair["selected_match_score_drop"] = None
     return pair
+
+
+def _candidate_within_caps(
+    candidate: dict,
+    counters: dict[str, Counter[str]],
+    caps: dict[str, int],
+) -> bool:
+    persona = candidate.get("persona") or {}
+    return all(
+        cap <= 0
+        or not persona.get(field)
+        or counters[field][str(persona[field])] < cap
+        for field, cap in caps.items()
+    )
+
+
+def _candidate_diversity_rank(
+    task_id: str,
+    candidate: dict,
+    counters: dict[str, Counter[str]],
+    diversity_weight: float,
+    seniority_floor: int,
+) -> tuple[float, int, str]:
+    persona = candidate.get("persona") or {}
+    novelty = sum(
+        1.0 / (1 + counters[field][str(persona.get(field) or "")])
+        for field in PERSONA_DIVERSITY_FIELDS
+        if persona.get(field)
+    )
+    novelty += 0.25 * sum(
+        1.0 / (1 + counters[field][str(persona.get(field) or "")])
+        for field in INTERACTION_DIVERSITY_FIELDS
+        if persona.get(field)
+    )
+    seniority = str(persona.get("seniority") or "")
+    if seniority and counters["seniority"][seniority] < seniority_floor:
+        novelty += 1.5
+    return (
+        int(candidate.get("match_score") or 0) + diversity_weight * novelty,
+        int(candidate.get("match_score") or 0),
+        candidate_tiebreak(task_id, candidate_persona_id(candidate)),
+    )
 
 
 def assign_selected_personas(
@@ -1063,15 +1288,39 @@ def assign_selected_personas(
     allow_repeated: bool,
     score_window: int,
     minimum_match_score: int,
+    *,
+    diversity_weight: float = 0.0,
+    max_per_role: int = 0,
+    max_per_domain: int = 0,
+    max_per_ecosystem: int = 0,
+    seniority_floor: int = 0,
 ) -> list[dict]:
     used: set[str] = set()
     assigned: list[dict] = []
+    counters = {
+        field: Counter()
+        for field in (*PERSONA_DIVERSITY_FIELDS, *INTERACTION_DIVERSITY_FIELDS)
+    }
+    caps = {
+        "role_family": max_per_role,
+        "primary_domain": max_per_domain,
+        "primary_ecosystem": max_per_ecosystem,
+    }
+
+    def record(candidate: dict) -> None:
+        persona = candidate.get("persona") or {}
+        for field, counter in counters.items():
+            value = str(persona.get(field) or "")
+            if value:
+                counter[value] += 1
+
     if allow_repeated:
         for pair in pairs:
             top_personas = pair.get("top_personas") or []
             selected = top_personas[0] if top_personas else None
             if selected and int(selected.get("match_score") or 0) >= minimum_match_score:
                 assigned.append(apply_assignment(pair, selected, used))
+                record(selected)
         assigned.sort(
             key=lambda row: (
                 -row["selected_pair_score"],
@@ -1083,28 +1332,70 @@ def assign_selected_personas(
 
     remaining = list(pairs)
     while remaining:
-        ranked: list[tuple[tuple[int, int, int, int, str], int, list[dict], list[dict]]] = []
+        ranked: list[
+            tuple[
+                tuple[int, int, int, int, str],
+                int,
+                list[dict],
+                list[dict],
+                list[dict],
+            ]
+        ] = []
         for idx, pair in enumerate(remaining):
             top_personas = pair.get("top_personas") or []
             viable = viable_assignment_candidates(pair, score_window, minimum_match_score)
             available = [candidate for candidate in viable if candidate_persona_id(candidate) not in used]
+            under_caps = [
+                candidate
+                for candidate in available
+                if _candidate_within_caps(candidate, counters, caps)
+            ]
+            assignable = under_caps or available
             best_score = int(top_personas[0].get("match_score") or 0) if top_personas else 0
-            best_available_score = int(available[0].get("match_score") or 0) if available else 0
+            best_available_score = max(
+                (int(candidate.get("match_score") or 0) for candidate in assignable),
+                default=0,
+            )
             score_drop = best_score - best_available_score
             priority = (
-                0 if available else 1,
-                len(available) if available else 10**9,
+                0 if assignable else 1,
+                len(assignable) if assignable else 10**9,
                 -score_drop,
                 -best_score,
                 pair["task"]["task_id"],
             )
-            ranked.append((priority, idx, available, top_personas))
-        _priority, idx, available, top_personas = min(ranked, key=lambda item: item[0])
+            ranked.append((priority, idx, assignable, under_caps, top_personas))
+        _priority, idx, available, under_caps, top_personas = min(
+            ranked,
+            key=lambda item: item[0],
+        )
         pair = remaining.pop(idx)
         if available:
-            assigned.append(apply_assignment(pair, available[0], used))
+            selected = max(
+                available,
+                key=lambda candidate: _candidate_diversity_rank(
+                    pair["task"]["task_id"],
+                    candidate,
+                    counters,
+                    diversity_weight,
+                    seniority_floor,
+                ),
+            )
+            assigned.append(
+                apply_assignment(
+                    pair,
+                    selected,
+                    used,
+                    cap_fallback=not bool(under_caps),
+                )
+            )
+            record(selected)
         elif top_personas and int(top_personas[0].get("match_score") or 0) >= minimum_match_score:
-            assigned.append(apply_assignment(pair, top_personas[0], used))
+            selected = top_personas[0]
+            assigned.append(
+                apply_assignment(pair, selected, used, cap_fallback=True)
+            )
+            record(selected)
     assigned.sort(
         key=lambda row: (
             -row["selected_pair_score"],
@@ -1115,17 +1406,251 @@ def assign_selected_personas(
     return assigned
 
 
-def write_outputs(pairs: list[dict], args: argparse.Namespace, persona_count: int) -> None:
+def _distribution(values: Iterable[object]) -> dict[str, int]:
+    counts = Counter(str(value or "(missing)") for value in values)
+    return dict(sorted(counts.items(), key=lambda item: (-item[1], item[0])))
+
+
+def _normalized_entropy(distribution: dict[str, int]) -> float:
+    total = sum(distribution.values())
+    if total <= 0 or len(distribution) <= 1:
+        return 0.0
+    entropy = -sum(
+        (count / total) * math.log(count / total)
+        for count in distribution.values()
+        if count
+    )
+    return round(entropy / math.log(len(distribution)), 3)
+
+
+def _mean_pairwise_hamming(rows: list[dict], fields: tuple[str, ...]) -> float | None:
+    if len(rows) < 2:
+        return None
+    total = 0.0
+    comparisons = 0
+    for idx, left in enumerate(rows):
+        for right in rows[idx + 1 :]:
+            usable = [
+                field
+                for field in fields
+                if left.get(field) not in (None, "")
+                and right.get(field) not in (None, "")
+            ]
+            if not usable:
+                continue
+            total += sum(left[field] != right[field] for field in usable) / len(usable)
+            comparisons += 1
+    return round(total / comparisons, 3) if comparisons else None
+
+
+def build_counterfactual_candidates(
+    pairs: list[dict],
+    attributes: list[str],
+    *,
+    score_window: int,
+    minimum_match_score: int,
+) -> list[dict]:
+    """Find technically matched persona A/B candidates differing on one preference."""
+    technical_fields = (
+        "role_family",
+        "primary_domain",
+        "primary_ecosystem",
+        "preferred_language",
+        "coding_expertise",
+        "seniority",
+    )
+    rows: list[dict] = []
+    for pair in pairs:
+        viable = viable_assignment_candidates(
+            pair,
+            score_window,
+            minimum_match_score,
+        )
+        for attribute in attributes:
+            controlled_interaction_fields = tuple(
+                field
+                for field in INTERACTION_DIVERSITY_FIELDS
+                if field != attribute
+            )
+            matched_fields = (*technical_fields, *controlled_interaction_fields)
+            groups: dict[tuple[str, ...], list[dict]] = defaultdict(list)
+            for candidate in viable:
+                persona = candidate.get("persona") or {}
+                if not persona.get(attribute):
+                    continue
+                signature = tuple(
+                    str(persona.get(field) or "")
+                    for field in matched_fields
+                )
+                groups[signature].append(candidate)
+            choices: list[tuple[tuple[int, int, str], dict, dict]] = []
+            for candidates in groups.values():
+                by_value: dict[str, dict] = {}
+                for candidate in sorted(
+                    candidates,
+                    key=lambda value: (
+                        -int(value.get("match_score") or 0),
+                        candidate_persona_id(value),
+                    ),
+                ):
+                    persona = candidate.get("persona") or {}
+                    by_value.setdefault(str(persona.get(attribute)), candidate)
+                values = sorted(by_value)
+                for idx, left_value in enumerate(values):
+                    for right_value in values[idx + 1 :]:
+                        left = by_value[left_value]
+                        right = by_value[right_value]
+                        rank = (
+                            min(
+                                int(left.get("match_score") or 0),
+                                int(right.get("match_score") or 0),
+                            ),
+                            int(left.get("match_score") or 0)
+                            + int(right.get("match_score") or 0),
+                            candidate_persona_id(left) + candidate_persona_id(right),
+                        )
+                        choices.append((rank, left, right))
+            if not choices:
+                continue
+            _rank, left, right = max(choices, key=lambda item: item[0])
+            left_persona = left.get("persona") or {}
+            right_persona = right.get("persona") or {}
+            rows.append(
+                {
+                    "task_id": pair["task"]["task_id"],
+                    "attribute": attribute,
+                    "persona_a_id": candidate_persona_id(left),
+                    "persona_a_value": left_persona.get(attribute),
+                    "persona_a_match_score": left.get("match_score"),
+                    "persona_b_id": candidate_persona_id(right),
+                    "persona_b_value": right_persona.get(attribute),
+                    "persona_b_match_score": right.get("match_score"),
+                    "matched_technical_profile": {
+                        field: left_persona.get(field)
+                        for field in technical_fields
+                    },
+                    "controlled_interaction_profile": {
+                        field: left_persona.get(field)
+                        for field in controlled_interaction_fields
+                    },
+                }
+            )
+    return rows
+
+
+def build_diversity_report(pairs: list[dict], args: argparse.Namespace) -> dict:
+    task_rows = [pair["task"] for pair in pairs]
+    persona_rows = [
+        (pair.get("selected_persona") or {}).get("persona") or {}
+        for pair in pairs
+    ]
+    task_fields = ("source", "language", "task_kind", "category", "repo")
+    persona_fields = (*PERSONA_DIVERSITY_FIELDS, *INTERACTION_DIVERSITY_FIELDS)
+    task_distributions = {
+        field: _distribution(row.get(field) for row in task_rows)
+        for field in task_fields
+    }
+    persona_distributions = {
+        field: _distribution(row.get(field) for row in persona_rows)
+        for field in persona_fields
+    }
+    caps = {
+        "role_family": args.max_personas_per_role,
+        "primary_domain": args.max_personas_per_domain,
+        "primary_ecosystem": args.max_personas_per_ecosystem,
+    }
+    quota_violations = {
+        field: {
+            value: count - cap
+            for value, count in persona_distributions[field].items()
+            if cap > 0 and count > cap
+        }
+        for field, cap in caps.items()
+    }
+    counterfactuals = build_counterfactual_candidates(
+        pairs,
+        args.counterfactual_attribute,
+        score_window=args.assignment_score_window,
+        minimum_match_score=args.minimum_match_score,
+    )
+    return {
+        "pair_count": len(pairs),
+        "unique_persona_count": len(
+            {
+                row.get("persona_id")
+                for row in persona_rows
+                if row.get("persona_id")
+            }
+        ),
+        "task_distributions": task_distributions,
+        "task_normalized_entropy": {
+            field: _normalized_entropy(distribution)
+            for field, distribution in task_distributions.items()
+        },
+        "persona_distributions": persona_distributions,
+        "persona_normalized_entropy": {
+            field: _normalized_entropy(distribution)
+            for field, distribution in persona_distributions.items()
+        },
+        "task_mean_pairwise_hamming": _mean_pairwise_hamming(
+            task_rows,
+            task_fields,
+        ),
+        "persona_mean_pairwise_hamming": _mean_pairwise_hamming(
+            persona_rows,
+            persona_fields,
+        ),
+        "mean_match_score": (
+            round(
+                sum(float(pair.get("selected_match_score") or 0) for pair in pairs)
+                / len(pairs),
+                3,
+            )
+            if pairs
+            else None
+        ),
+        "mean_match_score_drop": (
+            round(
+                sum(float(pair.get("selected_match_score_drop") or 0) for pair in pairs)
+                / len(pairs),
+                3,
+            )
+            if pairs
+            else None
+        ),
+        "duplicate_persona_count": sum(
+            bool(pair.get("selected_persona_duplicate")) for pair in pairs
+        ),
+        "diversity_cap_fallback_count": sum(
+            bool(pair.get("selected_diversity_cap_fallback")) for pair in pairs
+        ),
+        "quota_violations": quota_violations,
+        "counterfactual_attributes": args.counterfactual_attribute,
+        "counterfactual_pair_count": len(counterfactuals),
+        "counterfactual_pairs": counterfactuals,
+    }
+
+
+def write_outputs(
+    pairs: list[dict],
+    args: argparse.Namespace,
+    persona_count: int,
+    *,
+    task_pool_count: int,
+    matchable_task_count: int,
+) -> None:
     out_prefix = args.out_prefix
     out_json = out_prefix.with_suffix(".json")
     out_md = out_prefix.with_suffix(".md")
     out_csv = out_prefix.with_suffix(".csv")
+    out_diversity = out_prefix.with_name(out_prefix.name + "_diversity").with_suffix(".json")
     out_json.parent.mkdir(parents=True, exist_ok=True)
+    diversity = build_diversity_report(pairs, args)
 
     metadata = {
         "selection_policy": {
-            "goal": "Select task-persona pairs: for each original SWE-bench/DeepSWE task, choose the persona most likely to realistically request and evaluate that task.",
-            "task_score": "Inherited from existing SWE-bench/DeepSWE candidate selectors: feasibility + UX-gap potential.",
+            "goal": "Select a diverse, high-quality task subset, then choose a technically plausible and professionally diverse persona for each task.",
+            "task_score": "Inherited feasibility + UX-gap score, combined with deterministic source/repository/language/task-kind/category/tag novelty.",
             "default_matching_goal": "Prioritize who is most likely to encounter/request the task, not who would be strictest as a judge.",
             "persona_match_score": [
                 "required-language compatibility from preferred language, ecosystem, or recorded language expertise",
@@ -1136,7 +1661,7 @@ def write_outputs(pairs: list[dict], args: argparse.Namespace, persona_count: in
             ],
             "match_score": "likelihood_score only; evaluation_signal_score is audit metadata",
             "pair_score": "task.selection_score + selected_persona.match_score; best_persona/top_personas are still preserved for auditing.",
-            "unique_assignment": "Use scarcity-first unique matching over near-best candidates; fall back to the task's best persona only when no unique candidate remains.",
+            "unique_assignment": "Use scarcity-first unique matching over near-best candidates, preferring underrepresented professional attributes under configured caps; record any cap or duplicate fallback.",
             "note": "Persona is still injected separately at run time; this selector only chooses which persona should be paired with which task.",
         },
         "task_pool": args.task_pool,
@@ -1149,12 +1674,25 @@ def write_outputs(pairs: list[dict], args: argparse.Namespace, persona_count: in
         "unique_assignment_score_window": args.assignment_score_window,
         "minimum_match_score": args.minimum_match_score,
         "allow_repeated_personas": args.allow_repeated_personas,
+        "target_pairs": args.target_pairs,
+        "task_pool_count": task_pool_count,
+        "matchable_task_count": matchable_task_count,
+        "selected_task_count": len(pairs),
+        "source_quotas": parse_source_quotas(args.source_quota),
+        "task_diversity_weight": args.task_diversity_weight,
+        "persona_diversity_weight": args.persona_diversity_weight,
+        "max_tasks_per_repo": args.max_tasks_per_repo,
+        "max_personas_per_role": args.max_personas_per_role,
+        "max_personas_per_domain": args.max_personas_per_domain,
+        "max_personas_per_ecosystem": args.max_personas_per_ecosystem,
+        "minimum_personas_per_seniority": args.minimum_personas_per_seniority,
     }
 
     out_json.write_text(
-        json.dumps({**metadata, "pairs": pairs}, indent=2),
+        json.dumps({**metadata, "diversity": diversity, "pairs": pairs}, indent=2),
         encoding="utf-8",
     )
+    out_diversity.write_text(json.dumps(diversity, indent=2), encoding="utf-8")
 
     with out_csv.open("w", newline="", encoding="utf-8") as fh:
         writer = csv.DictWriter(
@@ -1180,6 +1718,8 @@ def write_outputs(pairs: list[dict], args: argparse.Namespace, persona_count: in
                 "selected_testing_preference",
                 "selected_trust_in_agent",
                 "selected_duplicate_fallback",
+                "selected_diversity_cap_fallback",
+                "selected_match_score_drop",
                 "selected_match_reasons",
                 "best_match_score",
                 "best_likelihood_score",
@@ -1221,6 +1761,11 @@ def write_outputs(pairs: list[dict], args: argparse.Namespace, persona_count: in
                     "selected_testing_preference": persona.get("testing_preference"),
                     "selected_trust_in_agent": persona.get("trust_in_agent"),
                     "selected_duplicate_fallback": pair.get("selected_persona_duplicate", False),
+                    "selected_diversity_cap_fallback": pair.get(
+                        "selected_diversity_cap_fallback",
+                        False,
+                    ),
+                    "selected_match_score_drop": pair.get("selected_match_score_drop"),
                     "selected_match_reasons": "; ".join(selected.get("match_reasons") or []),
                     "best_match_score": best.get("match_score"),
                     "best_likelihood_score": best.get("likelihood_score"),
@@ -1245,6 +1790,12 @@ def write_outputs(pairs: list[dict], args: argparse.Namespace, persona_count: in
         f"- Personas scanned: `{persona_count}` from `{args.persona_db}`",
         f"- Top personas retained per task: `{args.top_k}`",
         f"- Repeated personas allowed: `{args.allow_repeated_personas}`",
+        f"- Matchable tasks: `{matchable_task_count}/{task_pool_count}`",
+        f"- Task mean pairwise diversity: `{diversity['task_mean_pairwise_hamming']}`",
+        f"- Persona mean pairwise diversity: `{diversity['persona_mean_pairwise_hamming']}`",
+        f"- Mean persona match-score drop: `{diversity['mean_match_score_drop']}`",
+        f"- Diversity-cap fallbacks: `{diversity['diversity_cap_fallback_count']}`",
+        f"- Counterfactual A/B candidates: `{diversity['counterfactual_pair_count']}`",
         "- `best_persona` is the raw best match for each task and may repeat.",
         "- `selected_persona` is the displayed assignment; by default it tries to avoid repeated personas and falls back to the raw best when the retained top-k candidates are exhausted.",
         "- Pair score = inherited task selection score + persona match score.",
@@ -1282,6 +1833,7 @@ def write_outputs(pairs: list[dict], args: argparse.Namespace, persona_count: in
             "",
             f"- JSON: `{out_json.relative_to(REPO_TOP)}`",
             f"- CSV: `{out_csv.relative_to(REPO_TOP)}`",
+            f"- Diversity audit: `{out_diversity.relative_to(REPO_TOP)}`",
         ]
     )
     out_md.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -1305,11 +1857,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         default=100000,
         help="Maximum personas to scan. Use 0 to scan the whole persona DB.",
     )
-    ap.add_argument("--top-k", type=int, default=10)
+    ap.add_argument("--top-k", type=int, default=500)
     ap.add_argument(
         "--assignment-score-window",
         type=int,
-        default=20,
+        default=25,
         help="For unique assignment, only treat candidates within this many match-score points of the raw best persona as near-best alternatives.",
     )
     ap.add_argument(
@@ -1324,6 +1876,33 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="Keep the raw best persona for each task even if the same persona is selected many times.",
     )
     ap.add_argument(
+        "--target-pairs",
+        type=int,
+        default=0,
+        help="Select up to this many diverse, matchable tasks. Zero keeps the full task pool.",
+    )
+    ap.add_argument(
+        "--source-quota",
+        action="append",
+        default=[],
+        metavar="SOURCE=COUNT",
+        help="Optional target count per source, for example swebench=45 or deepswe=48.",
+    )
+    ap.add_argument("--max-tasks-per-repo", type=int, default=2)
+    ap.add_argument("--task-diversity-weight", type=float, default=12.0)
+    ap.add_argument("--persona-diversity-weight", type=float, default=3.0)
+    ap.add_argument("--max-personas-per-role", type=int, default=15)
+    ap.add_argument("--max-personas-per-domain", type=int, default=15)
+    ap.add_argument("--max-personas-per-ecosystem", type=int, default=18)
+    ap.add_argument("--minimum-personas-per-seniority", type=int, default=8)
+    ap.add_argument(
+        "--counterfactual-attribute",
+        action="append",
+        default=[],
+        choices=sorted(COUNTERFACTUAL_ATTRIBUTES),
+        help="Find technically matched A/B persona candidates that differ on this preference.",
+    )
+    ap.add_argument(
         "--out-prefix",
         type=Path,
         default=DEFAULT_OUT_PREFIX,
@@ -1332,29 +1911,88 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     return ap.parse_args(argv)
 
 
+def parse_source_quotas(raw: list[str]) -> dict[str, int]:
+    quotas: dict[str, int] = {}
+    for item in raw:
+        source, separator, count = item.partition("=")
+        if not separator or source not in SOURCE_LABELS:
+            raise ValueError(
+                f"invalid --source-quota {item!r}; expected "
+                f"{'|'.join(sorted(SOURCE_LABELS))}=COUNT"
+            )
+        value = int(count)
+        if value < 0:
+            raise ValueError("--source-quota values must be non-negative")
+        quotas[SOURCE_LABELS[source]] = value
+    return quotas
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv or sys.argv[1:])
     args.persona_db = args.persona_db.resolve()
     args.out_prefix = args.out_prefix if args.out_prefix.is_absolute() else (REPO_TOP / args.out_prefix)
     max_personas = None if args.max_personas == 0 else args.max_personas
-    tasks = load_tasks(set(args.sources), args.task_pool, args.top_swebench, args.top_deepswe)
-    if not tasks:
+    task_pool = load_tasks(set(args.sources), args.task_pool, args.top_swebench, args.top_deepswe)
+    if not task_pool:
         raise SystemExit("no tasks found")
-    pairs, persona_count = build_pairs(tasks, args.persona_db, max_personas, args.top_k)
+    task_pool_count = len(task_pool)
+    pairs, persona_count = build_pairs(
+        task_pool,
+        args.persona_db,
+        max_personas,
+        args.top_k,
+    )
+    matchable_task_count = sum(
+        int(((pair.get("best_persona") or {}).get("match_score") or 0))
+        >= args.minimum_match_score
+        for pair in pairs
+    )
+    tasks = task_pool
+    if args.target_pairs:
+        try:
+            tasks, pairs = select_diverse_matchable_pairs(
+                task_pool,
+                pairs,
+                args.target_pairs,
+                minimum_match_score=args.minimum_match_score,
+                max_per_repo=args.max_tasks_per_repo,
+                diversity_weight=args.task_diversity_weight,
+                source_quotas=parse_source_quotas(args.source_quota),
+            )
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
     task_count = len(pairs)
     pairs = assign_selected_personas(
         pairs,
         args.allow_repeated_personas,
         args.assignment_score_window,
         args.minimum_match_score,
+        diversity_weight=args.persona_diversity_weight,
+        max_per_role=args.max_personas_per_role,
+        max_per_domain=args.max_personas_per_domain,
+        max_per_ecosystem=args.max_personas_per_ecosystem,
+        seniority_floor=args.minimum_personas_per_seniority,
     )
-    write_outputs(pairs, args, persona_count)
+    write_outputs(
+        pairs,
+        args,
+        persona_count,
+        task_pool_count=task_pool_count,
+        matchable_task_count=matchable_task_count,
+    )
     print(f"tasks paired: {len(pairs)}")
-    print(f"tasks dropped: {task_count - len(pairs)}")
+    print(f"tasks selected: {len(tasks)}/{task_pool_count}")
+    print(f"tasks below match threshold: {task_pool_count - matchable_task_count}")
+    print(f"matchable tasks not selected: {matchable_task_count - len(tasks)}")
+    print(f"tasks dropped during persona assignment: {task_count - len(pairs)}")
     print(f"personas scanned: {persona_count}")
     print(f"wrote {args.out_prefix.with_suffix('.json').relative_to(REPO_TOP)}")
     print(f"wrote {args.out_prefix.with_suffix('.md').relative_to(REPO_TOP)}")
     print(f"wrote {args.out_prefix.with_suffix('.csv').relative_to(REPO_TOP)}")
+    diversity_path = args.out_prefix.with_name(args.out_prefix.name + "_diversity").with_suffix(
+        ".json"
+    )
+    print(f"wrote {diversity_path.relative_to(REPO_TOP)}")
     for idx, pair in enumerate(pairs[:10], 1):
         task = pair["task"]
         selected = pair.get("selected_persona") or pair.get("best_persona")

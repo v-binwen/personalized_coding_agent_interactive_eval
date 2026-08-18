@@ -85,6 +85,40 @@ python3 src/scripts/select_task_persona_pairs.py \
   --out-prefix paper_material/swebench_verified_task_persona_unique_top500
 ```
 
+## Recommended Diverse 93-Pair Selection
+
+To balance the task sources, cap repeated repositories and professional persona attributes,
+and emit a separate diversity audit:
+
+```bash
+PYTHONPYCACHEPREFIX=/tmp/codex_pycache \
+python3 src/scripts/select_task_persona_pairs.py \
+  --sources swebench deepswe \
+  --task-pool all \
+  --target-pairs 93 \
+  --source-quota deepswe=48 \
+  --source-quota swebench=45 \
+  --max-tasks-per-repo 2 \
+  --top-k 500 \
+  --max-personas 0 \
+  --assignment-score-window 25 \
+  --minimum-match-score 40 \
+  --persona-diversity-weight 3 \
+  --max-personas-per-role 15 \
+  --max-personas-per-domain 15 \
+  --max-personas-per-ecosystem 18 \
+  --minimum-personas-per-seniority 8 \
+  --counterfactual-attribute trust_in_agent \
+  --counterfactual-attribute testing_preference \
+  --out-prefix paper_material/task_persona_pair_diverse_93
+```
+
+This writes `.json`, `.csv`, `.md`, and `_diversity.json` outputs. The diversity audit
+contains categorical distributions and entropy, pairwise task/persona distance,
+match-score loss, cap fallbacks, quota violations, and optional technically matched
+counterfactual persona candidates. `--target-pairs` is an upper bound: tasks below
+`--minimum-match-score` are excluded rather than retained to fill the target count.
+
 ## Current Matching Design
 
 - Experiment unit remains `one task + one matched persona`.
@@ -94,3 +128,5 @@ python3 src/scripts/select_task_persona_pairs.py \
 - Django tasks are split into forms/rendering, template/i18n, ORM/database, request/response, admin, auth/security, and config/tooling subdomains.
 - Plain language tags are ignored in core overlap scoring.
 - Unique assignment uses scarcity-first matching over near-best retained candidates instead of simply taking the same best persona repeatedly.
+- Task selection balances configured sources and rewards repository, language, task-kind, category, and tag novelty.
+- Persona selection optimizes role, domain, ecosystem, seniority, and interaction-preference diversity only inside the configured near-best technical-match window.
