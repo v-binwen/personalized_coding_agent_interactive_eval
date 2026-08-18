@@ -416,8 +416,33 @@ def parse_trial(trial: Path):
             "evaluation_eligible": verifier_result.get("evaluation_eligible"),
             "evaluation_exclusion_reason": verifier_result.get("evaluation_exclusion_reason"),
             "trajectory_experience_score": verifier_result.get("trajectory_experience_score"),
-            "perceived_task_completion_score": verifier_result.get(
-                "perceived_task_completion_score"
+            "atomic_criteria_score_self": verifier_result.get(
+                "atomic_criteria_score_self"
+            ),
+            "persona_preference_score_self": verifier_result.get(
+                "persona_preference_score_self"
+            ),
+            "atomic_criteria_score_independent": verifier_result.get(
+                "atomic_criteria_score_independent"
+            ),
+            "persona_preference_score_independent": verifier_result.get(
+                "persona_preference_score_independent"
+            ),
+            "independent_predicted_satisfaction_score": verifier_result.get(
+                "independent_predicted_satisfaction_score"
+            ),
+            "independent_predicted_task_success_score": _task_success_score(
+                verifier_result,
+                "independent_predicted_task_success_score",
+                ("independent_predicted_issue_resolution_score",),
+            ),
+            "user_perceived_task_success_score": _task_success_score(
+                verifier_result,
+                "user_perceived_task_success_score",
+                (
+                    "user_perceived_issue_resolution_score",
+                    "perceived_task_completion_score",
+                ),
             ),
             "overall_satisfaction_score": verifier_result.get(
                 "overall_satisfaction_score"
@@ -426,8 +451,13 @@ def parse_trial(trial: Path):
             "diagnostic_trajectory_experience_score": verifier_result.get(
                 "diagnostic_trajectory_experience_score"
             ),
-            "diagnostic_perceived_task_completion_score": verifier_result.get(
-                "diagnostic_perceived_task_completion_score"
+            "diagnostic_user_perceived_task_success_score": _task_success_score(
+                verifier_result,
+                "diagnostic_user_perceived_task_success_score",
+                (
+                    "diagnostic_user_perceived_issue_resolution_score",
+                    "diagnostic_perceived_task_completion_score",
+                ),
             ),
             "diagnostic_overall_satisfaction": verifier_result.get(
                 "diagnostic_overall_satisfaction"
@@ -437,6 +467,19 @@ def parse_trial(trial: Path):
             ),
         },
     }
+
+
+def _task_success_score(
+    verifier: dict, key: str, legacy_keys: tuple[str, ...]
+) -> int | None:
+    score = verifier.get(key)
+    if isinstance(score, int) and 1 <= score <= 5:
+        return score
+    for legacy_key in legacy_keys:
+        legacy_score = verifier.get(legacy_key)
+        if legacy_score in (0, 1):
+            return 5 if legacy_score == 1 else 1
+    return None
 
 
 def _read_text(p: Path) -> str:
@@ -897,29 +940,37 @@ def render_user_enabled_stats(t):
             else "—"
         )
     )
-    perceived_completion = evaluation.get("perceived_task_completion_score")
-    diagnostic_completion = evaluation.get(
-        "diagnostic_perceived_task_completion_score"
+    perceived_task_success = evaluation.get("user_perceived_task_success_score")
+    diagnostic_task_success = evaluation.get(
+        "diagnostic_user_perceived_task_success_score"
     )
-    perceived_completion_display = (
-        str(perceived_completion)
-        if perceived_completion is not None
+    perceived_task_success_display = (
+        f"{perceived_task_success}/5"
+        if perceived_task_success is not None
         else (
-            f"diag {diagnostic_completion}"
-            if diagnostic_completion is not None
+            f"diag {diagnostic_task_success}/5"
+            if diagnostic_task_success is not None
             else "—"
         )
     )
     overall_satisfaction = evaluation.get("overall_satisfaction_score")
     diagnostic_satisfaction = evaluation.get("diagnostic_overall_satisfaction") or {}
     overall_satisfaction_display = (
-        str(overall_satisfaction)
+        f"{overall_satisfaction}/5"
         if overall_satisfaction is not None
         else (
             f"diag {diagnostic_satisfaction.get('score')}"
             if diagnostic_satisfaction.get("score") is not None
             else "—"
         )
+    )
+    atomic_self = evaluation.get("atomic_criteria_score_self")
+    preference_self = evaluation.get("persona_preference_score_self")
+    independent_satisfaction = evaluation.get(
+        "independent_predicted_satisfaction_score"
+    )
+    independent_task_success = evaluation.get(
+        "independent_predicted_task_success_score"
     )
     user_panel = (
         _stat(fmt_int(len(user_calls)), "simulator calls") +
@@ -936,8 +987,25 @@ def render_user_enabled_stats(t):
         _stat(fmt_int(extra.get("grace_turns_used")), "grace turns") +
         _stat(eligible_display, "eval eligible") +
         _stat(experience_display, "experience") +
-        _stat(perceived_completion_display, "perceived done") +
-        _stat(overall_satisfaction_display, "overall satisfaction") +
+        _stat(esc(atomic_self) if atomic_self is not None else "—", "atomic pass rate") +
+        _stat(
+            f"{preference_self}/5" if preference_self is not None else "—",
+            "persona preference",
+        ) +
+        _stat(perceived_task_success_display, "perceived task success") +
+        _stat(overall_satisfaction_display, "self satisfaction") +
+        _stat(
+            f"{independent_task_success}/5"
+            if independent_task_success is not None
+            else "—",
+            "independent task success",
+        ) +
+        _stat(
+            f"{independent_satisfaction}/5"
+            if independent_satisfaction is not None
+            else "—",
+            "independent satisfaction",
+        ) +
         _stat(acceptance_display, "acceptance")
     )
     rows = []

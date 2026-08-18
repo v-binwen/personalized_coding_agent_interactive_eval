@@ -2,9 +2,9 @@
 """task-gen.py — single entry point for the whole task-generator pipeline.
 
 The pipeline turns the task taxonomy into graded, persona-driven Copilot-CLI evaluations,
-in four stages. Each stage is a subcommand of this one script (no other files in
-src/scripts/ — this absorbed the former gen_all_cases / run_meta_skill /
-run_meta_skill_pipeline / run_skill_tasks / sample_eval / _env scripts).
+in four stages. Each stage is a subcommand of this script. The standalone
+run_skill_tasks.py implements the run stage; this script also absorbed the former
+gen_all_cases / run_meta_skill / run_meta_skill_pipeline / sample_eval / _env scripts.
 
     taxonomy.md ──gen-skill──▶ generator skills ──gen-cases──▶ Harbor tasks ──run──▶ graded jobs
                                                                               └────sample (spot-check one per skill)
@@ -545,83 +545,14 @@ def _gen_cases(argv: list[str]) -> int:
 
 
 # ─────────────────────────────────── run ───────────────────────────────────
-# (was run_skill_tasks.py — wire skill-generated tasks into Harbor and run + grade them)
-
-def _discover_datasets(task_root: Path, category: str) -> list[str]:
-    """Dataset dirs = dirs that DIRECTLY hold a case folder (a */task.toml), at any depth,
-    excluding _archive. Returns relative keys under task/, optionally filtered to those whose
-    path contains `category`."""
-    keys = set()
-    for toml in task_root.rglob("task.toml"):
-        if "_archive" in toml.parts:
-            continue
-        # dataset dir = parent of the case dir = grandparent of task.toml
-        rel = toml.parent.parent.relative_to(task_root).as_posix()
-        if category and category not in rel:
-            continue
-        keys.add(rel)
-    return sorted(keys)
+# Delegate to the standalone bridge documented by task-generator/README.md.
 
 
 def _run() -> int:
+    from run_skill_tasks import main as run_skill_tasks
+
     ensure_adk_env()
-
-    agent = os.environ.get("AGENT", "claude-code")
-    task = os.environ.get("TASK", "")          # task-name glob within a dataset, empty = all
-    category = os.environ.get("CATEGORY", "")  # substring filter over dataset keys, empty = all
-    task_root = REPO_ROOT / "task"
-    dataset_rel = "UserSimulation/task"
-
-    print("===== [1/N] rebuild per-dataset dataset.toml =====")
-    subprocess.run([PYBIN, str(LIB / "sync_dataset.py")], check=True)
-
-    cats = _discover_datasets(task_root, category)
-    if not cats:
-        print(f"no dataset dir with tasks found under {task_root} (CATEGORY={category or 'ALL'})")
-        return 1
-
-    run_jobs: list[Path] = []
-    for cat in cats:
-        print(f"===== Harbor run: dataset={cat} (agent={agent}, task={task or 'ALL'}) =====")
-        # run_persona uses PERSONA as the --include-task-name glob; treat it as the task filter
-        env = {**os.environ, "TASK_DIR": f"{dataset_rel}/{cat}", "PERSONA": task, "AGENT": agent,
-               "PYTHONPATH": str(REPO_ROOT)}
-        subprocess.run([sys.executable, "-m", "src.scripts.run_persona"],
-                       cwd=str(REPO_ROOT.parent), env=env, check=True)
-        nj = latest_job()
-        if nj is not None:
-            run_jobs.append(nj)
-
-    print("===== extract transcripts =====")
-    if subprocess.run([PYBIN, str(HARBOR / "extract_cases.py")]).returncode != 0:
-        print("(extract_cases skipped/failed, non-blocking)")
-
-    # eval.py fills the REAL per-dimension satisfaction reward on the host (the in-Harbor reward
-    # is a 0.0 placeholder). Must run before scorecard/viz. Skipped for oracle (no transcript to
-    # judge). Opt out with GRADE=0.
-    print("===== rubric grade (satisfaction questionnaire) =====")
-    if agent != "oracle" and os.environ.get("GRADE", "1") != "0":
-        for job in run_jobs:
-            if subprocess.run([PYBIN, str(LIB / "eval.py"), str(job)]).returncode != 0:
-                print(f"(eval.py skipped/failed for {job})")
-
-    print("===== score =====")
-    for job in run_jobs:
-        if subprocess.run([PYBIN, str(HARBOR / "evaluate_jobs.py"), str(job)]).returncode != 0:
-            print(f"(evaluate_jobs skipped/failed for {job})")
-
-    # Auto-render the case-by-case HTML viewer. Runs AFTER eval.py so the questionnaire is filled.
-    # Opt out with VIZ=0.
-    if os.environ.get("VIZ", "1") != "0":
-        print("===== visualize =====")
-        for job in run_jobs:
-            ok = subprocess.run([PYBIN, str(HARBOR / "viz_case.py"), str(job)],
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
-            print(f"  viz: file://{job}/case-viz.html" if ok else f"  (viz skipped/failed for {job})")
-
-    print(f"jobs this run: {' '.join(str(j) for j in run_jobs) or 'none'}")
-    print("===== done =====")
-    return 0
+    return run_skill_tasks([])
 
 
 # ────────────────────────────────── sample ──────────────────────────────────

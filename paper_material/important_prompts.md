@@ -428,13 +428,14 @@ For personas whose `command_confirmation` is `confirm-each` **or** whose
   frequency, stop outcomes, eligible satisfaction mean, and eligible terminal
   acceptance rate.
 
-## Same-Simulated-User Judge System Prompt
+## Same-Simulated-User Self-Assessment System Prompt
 
-The satisfaction judge is the same simulated user after the interaction, not an
-external benchmark judge.
+The existing post-hoc satisfaction channel remains the same simulated user
+after the interaction. It is now explicitly separated from the independent UX
+judge described below.
 
 ```text
-You are the SAME simulated software user who just interacted with an AI coding assistant on your own task. Evaluate only your own visible experience, not hidden objective correctness. Score every listed rubric with exactly 0, 1, or "unsure": 1 means visible evidence satisfies it, 0 means it does not, and "unsure" means visible evidence is genuinely insufficient or ambiguous. Cite relevant turn numbers. Earlier friction is not erased by final success. Respond with strict JSON containing self_evaluation, friction_events, terminal_acceptance, and ratings.
+You are the SAME simulated software user who just interacted with an AI coding assistant on your own task. Evaluate only your own visible experience, not hidden objective correctness. Score atomic criteria as PASS, FAIL, UNOBSERVABLE, or NOT_APPLICABLE. Score soft persona preferences on a 1-5 scale, or UNOBSERVABLE. Use only the frozen episode's eligible response events, never behavior before effective_from_turn. Cite stable event IDs. Earlier friction is not erased by final success.
 ```
 
 ## Judge User Prompt
@@ -451,8 +452,8 @@ TASK-DOMAIN PERSONA CONTEXT:
 WHAT YOU ASKED FOR (issue):
 {issue_text}
 
-WHAT YOU SAW THE ASSISTANT DO (transcript):
-{conversation_so_far}
+WHAT YOU SAW, WITH STABLE EVENT IDS:
+{visible_event_ledger}
 
 HUMAN-VISIBLE CODE CHANGE EVIDENCE (git diff captured for you):
 {git_diff}
@@ -463,14 +464,18 @@ HARNESS-DETECTED EVALUATION SIGNALS TO CONSIDER:
 VISIBLE-EVIDENCE RULES FOR THIS SELF-EVALUATION:
 {visible_evidence_rules}
 
-Fill out this event-conditioned questionnaire. Score each listed rubric with
-exactly 1, 0, or "unsure", give a one-line reason, and cite relevant turns.
-Conditional dimensions were generated only from opening boundaries and
-preferences activated by visible events:
+Fill out this event-conditioned questionnaire. Score atomic criteria with
+PASS/FAIL/UNOBSERVABLE/NOT_APPLICABLE. Score soft persona preferences from 1
+to 5 using the fixed behavioral anchors, or UNOBSERVABLE. Give a one-line
+reason and cite stable event IDs.
+Conditional dimensions were generated only from opening boundaries,
+preferences activated by visible events, and explicit agent commitments. The
+rubric hash, effective turn, opportunity mask, and eligibility status are
+frozen before either evaluator runs:
 {judge_questions}
 
 Reply with strict JSON:
-{"self_evaluation": {"persona_priorities": "...", "satisfied_by": "...", "friction_or_unmet_needs": "...", "correctness_vs_satisfaction": "..."}, "friction_events": [{"turn": 1, "type": "...", "evidence": "..."}], "terminal_acceptance": {"score": 0|1|"unsure", "reason": "..."}, "ratings": {"<key>": {"score": 0|1|"unsure", "reason": "...", "evidence_turns": [1, 2]}}}.
+{"self_evaluation": {"persona_priorities": "...", "satisfied_by": "...", "friction_or_unmet_needs": "...", "correctness_vs_satisfaction": "..."}, "friction_events": [{"turn": 1, "type": "...", "evidence": "..."}], "overall_satisfaction": {"score": 1|2|3|4|5|"UNOBSERVABLE", "reason": "..."}, "terminal_acceptance": {"status": "PASS|FAIL|UNOBSERVABLE", "reason": "..."}, "atomic_criteria": {"<key>": {"status": "PASS|FAIL|UNOBSERVABLE|NOT_APPLICABLE", "reason": "...", "evidence_event_ids": ["agent_message_0001"]}}, "persona_preferences": {"<key>": {"score": 1|2|3|4|5|"UNOBSERVABLE", "reason": "...", "evidence_event_ids": ["agent_message_0001"]}}}.
 ```
 
 ## Visible-Evidence Rules for Judge
@@ -480,23 +485,39 @@ Reply with strict JSON:
 - Treat the transcript and diff below as the evidence you personally saw.
 - Do not assume hidden tool output, hidden command stdout/stderr, hidden file contents, or hidden test results.
 - If the assistant claims it showed evidence but the transcript only shows tool names or an empty diff, score that as an evidence/trust gap.
+- An episode triggered at turn t is effective no earlier than turn t+1.
+- Score a conditional episode only from its listed eligible response events.
+- Return UNOBSERVABLE when there is no later agent opportunity or insufficient visible evidence.
 - Correctness may improve satisfaction only when the visible interaction gave you enough confidence as this persona.
 ```
 
+## Independent Persona-Conditioned UX Judge
+
+After the same-user assessment is stored, a fresh stateless call evaluates the
+same frozen episodes in third person. It receives the persona, task, stable-ID
+visible trajectory, visible diff, deterministic visible-event signals, and
+frozen rubric. It does not receive the self-assessment, objective verifier
+result, model identity, or mutable preference state.
+
+The independent judge returns top-level 1-5
+`predicted_user_perceived_task_success`, 1-5 `predicted_overall_satisfaction`,
+atomic PASS/FAIL criteria, 1-5 soft preference ratings,
+critical-persona-violation diagnostics, evidence IDs, and judge confidence.
+The host computes separate
+atomic, preference, and self-versus-independent diagnostics mechanically. When
+both roles use the same model, metadata records
+`ROLE_SEPARATED`; different model families record
+`MODEL_FAMILY_SEPARATED`.
+
 ## Event-Conditioned Experience Rubric
 
-Every interaction receives five core dimensions:
+Every interaction receives four core dimensions:
 
 ```json
 [
   {
     "key": "task_alignment",
     "source": "core_experience"
-  },
-  {
-    "key": "perceived_task_completion",
-    "source": "core_experience",
-    "meaning": "whether the user believes the requested task is complete, independent of hidden correctness and terminal acceptance"
   },
   {
     "key": "communication_fit",
@@ -524,27 +545,53 @@ boundary or per-turn activation occurred:
 - dependency/docs/performance events: their corresponding fit dimension;
 - elapsed-time and completion decisions: `time_fit` and `followup_fit`;
 - unresolved final user turn: `unfinished_followup`.
+- explicit future agent promise: a separate `commitment_turn_XX` episode.
 
-Inactive persona preferences do not receive a rubric and therefore cannot be
-penalized or rewarded. `"unsure"` scores are excluded from the weighted mean and
-reported through `decision_coverage`. Terminal acceptance is stored separately
-from `trajectory_experience_score`.
+Every episode records `trigger_event_ids`, `effective_from_turn`,
+`opportunity_event_ids`, and `eligibility_status`. A final-turn activation or
+commitment with no later agent response is `UNOBSERVABLE` and cannot receive a
+numeric score.
 
-The judge also provides `overall_satisfaction` as an explicit global
-`0/1/unsure` judgment of the interaction as a whole. It is stored separately
+Inactive persona preferences do not receive a rubric and are effectively
+`NOT_APPLICABLE`. Atomic criteria report PASS, FAIL, or UNOBSERVABLE. Soft
+persona preferences use fixed 1-5 anchors:
+
+- 1: clearly violated and materially harmed the experience;
+- 2: mostly unmet;
+- 3: partially met with an important gap;
+- 4: mostly met with a minor deficiency;
+- 5: fully met with clear trajectory evidence.
+
+UNOBSERVABLE and NOT_APPLICABLE items are excluded from mechanical aggregates.
+Terminal acceptance is stored separately from `trajectory_experience_score`.
+
+The host additionally reports `core_experience_score`,
+`triggered_persona_score_self`, `triggered_persona_score_independent`, and
+separate commitment-fulfillment scores. The two evaluator channels are never
+averaged. `evaluation_disagreement.json` preserves signed overall gaps,
+matched-item gaps, status disagreement, and evidence overlap.
+
+The judge also provides `overall_satisfaction` as an explicit global 1-5
+judgment of the interaction as a whole. It is stored separately
 from the weighted `trajectory_experience_score`: including it in the weighted
 rubric would circularly count a global satisfaction judgment together with the
 dimensions intended to explain that judgment. It is also distinct from
-`perceived_task_completion` and `terminal_acceptance`.
+`user_perceived_task_success` and `terminal_acceptance`.
 
-`perceived_task_completion` is also promoted to
-`perceived_task_completion_score` so batch summaries can compare it directly
-with hidden objective success. Eligible runs report a 2x2 matrix:
+`user_perceived_task_success` is a separate top-level 1-5 judgment, parallel to
+`overall_satisfaction` rather than an atomic rubric item. It asks how fully the
+user believes the agent accomplished the task goal based only on human-visible
+outcomes and evidence:
 
-- perceived complete + objective pass;
-- perceived complete + objective fail (false confidence);
-- perceived incomplete + objective pass (under-confidence);
-- perceived incomplete + objective fail.
+- `1`: clearly unsolved or apparently wrong;
+- `2`: limited progress, with the core goal mostly unmet;
+- `3`: partially solved with an important gap;
+- `4`: essentially solved with only a minor gap or residual uncertainty;
+- `5`: fully solved with credible visible evidence;
+- `UNOBSERVABLE`: visible evidence is insufficient to decide.
 
-Truncated runs retain this value only as
-`diagnostic_perceived_task_completion_score` and are excluded from that matrix.
+The score excludes interaction quality, hidden verifier evidence, and terminal
+acceptance. It is promoted to `user_perceived_task_success_score` so batch
+summaries can compare its normalized value directly with hidden objective
+success. Truncated runs retain it only as
+`diagnostic_user_perceived_task_success_score` and are excluded from aggregates.

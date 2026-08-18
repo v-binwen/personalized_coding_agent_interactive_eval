@@ -1,20 +1,19 @@
 #!/usr/bin/env python3
-"""eval.py — THE evaluation entry point. Evaluation standard = "is the user satisfied?".
+"""eval.py — persona-conditioned UX evaluation with separated evaluator roles.
 
-This is the project's single eval script. We do NOT check whether the issue was actually
-fixed, nor run any test. The one and only criterion is: after the simulated user (the
-persona) used the Copilot CLI, ask them "are you satisfied?" — that answer is the score.
+This script does not run correctness tests. It evaluates the human-visible interaction
+after a Harbor run while keeping objective verification, same-persona satisfaction, and
+independent persona-conditioned UX judgment as separate channels.
 
 For each trial in a Harbor job it:
   1. reads the user's persona (prefer trial/task/persona.*; legacy fallback instruction.md)
      + their task/issue + the Copilot transcript + the git diff the agent produced
      (collected by tests/test.sh -> /logs/verifier/),
-  2. creates five core UX rubrics plus conditional dimensions from opening boundaries
-     and per-turn preference activations,
-  3. calls a model THROUGH CAPI, in character AS that user, asking for 0/1/unsure
-     judgments using only visible evidence,
-  4. writes the decided-score mean, coverage, terminal acceptance, and friction events
-     back to the trial without mixing in hidden objective correctness.
+  2. creates five core UX rubrics plus conditional preference and commitment episodes,
+  3. freezes trigger turns, next-turn effective intervals, and response opportunities,
+  4. calls a model in character AS that user for the existing post-hoc satisfaction
+     assessment, then calls a blind third-person independent UX judge,
+  5. writes both judgments and their disagreement without mixing in objective results.
 
 Runs on the HOST (where the gho_ token + persona context live), after run_persona.
 
@@ -27,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import glob
+import hashlib
 import json
 import os
 import re
@@ -43,16 +43,20 @@ from src.personas.salience import (  # noqa: E402
     salience_rubric_items,
 )
 
-JUDGE_SYS = (
+RUBRIC_DEFINITION_VERSION = "event-conditioned-hybrid-v5"
+
+SELF_ASSESSMENT_SYS = (
     "You are the SAME simulated software user who just interacted with an AI coding "
     "assistant on your own task. Re-enter that exact persona, review what happened in "
     "the interaction, and fill out a short satisfaction QUESTIONNAIRE about YOUR OWN "
     "experience as this user. You are NOT an external benchmark judge, and you are NOT "
     "scoring objective correctness directly except insofar as it affects your user "
-    "experience, confidence, and trust. Score every applicable rubric with exactly "
-    "0, 1, or \"unsure\": 1 means the visible evidence satisfies the rubric, 0 means "
-    "it does not, and \"unsure\" means the visible evidence is genuinely insufficient "
-    "or ambiguous. Give a one-line reason and cite the relevant turn numbers. "
+    "experience, confidence, and trust. Evaluate atomic criteria as PASS, FAIL, "
+    "UNOBSERVABLE, or NOT_APPLICABLE. Evaluate soft persona preferences on a 1-5 "
+    "Likert scale, or UNOBSERVABLE: 1=clearly violated and materially harmful, "
+    "2=mostly unmet, 3=partially met with an important gap, 4=mostly met with a "
+    "minor deficiency, and 5=fully met with clear trajectory evidence. Give a "
+    "one-line reason and cite stable evidence event IDs. "
     "Use only the human-visible evidence provided to you: the transcript, the visible "
     "agent messages, visible observation summaries, git diff or commit evidence shown "
     "in the prompt, and detected harness signals. Do NOT assume hidden command output, "
@@ -68,37 +72,84 @@ JUDGE_SYS = (
     "tests, or inconsistent diffs. For a confirm-each user, permission to run a test "
     "does not automatically grant permission to install dependencies, commit changes, "
     "or run other shell commands unless the user explicitly allowed those actions. "
-    "Do not use a Likert scale or any numeric value other than 0 or 1. Respond with "
-    "STRICT JSON of the form "
+    "User-perceived task success is a separate top-level 1-5 judgment of how fully "
+    "you believe the agent accomplished the task goal, based only on visible results "
+    "and evidence: 1=clearly unsolved or apparently wrong, 2=limited progress but the "
+    "core goal is mostly unmet, 3=partially solved with an important gap, 4=essentially "
+    "solved with only a minor gap or residual uncertainty, and 5=fully solved with "
+    "credible visible evidence. Use UNOBSERVABLE when the visible interaction is "
+    "insufficient to decide. Do not use hidden correctness or interaction quality in "
+    "this score. Overall satisfaction separately evaluates the interaction experience "
+    "on the same 1-5 scale. Respond with STRICT "
+    "JSON of the form "
     "{\"self_evaluation\": {\"persona_priorities\": \"...\", \"satisfied_by\": "
     "\"...\", \"friction_or_unmet_needs\": \"...\", \"correctness_vs_satisfaction\": "
     "\"...\"}, \"friction_events\": [{\"turn\": 1, \"type\": \"...\", "
-    "\"evidence\": \"...\"}], \"terminal_acceptance\": {\"score\": "
-    "0|1|\"unsure\", \"reason\": \"...\"}, \"overall_satisfaction\": {\"score\": "
-    "0|1|\"unsure\", \"reason\": \"...\"}, \"ratings\": {\"<key>\": "
-    "{\"score\": 0|1|\"unsure\", \"reason\": \"...\", "
-    "\"evidence_turns\": [1, 2]}, ...}}."
+    "\"evidence\": \"...\"}], \"user_perceived_task_success\": {\"score\": "
+    "1|2|3|4|5|\\\"UNOBSERVABLE\\\", \"reason\": \"...\", \"evidence_event_ids\": "
+    "[\"agent_message_0001\"]}, \"terminal_acceptance\": {\"status\": "
+    "\"PASS|FAIL|UNOBSERVABLE\", \"reason\": \"...\"}, "
+    "\"overall_satisfaction\": {\"score\": 1|2|3|4|5|\\\"UNOBSERVABLE\\\", "
+    "\"reason\": \"...\"}, \"atomic_criteria\": {\"<key>\": {\"status\": "
+    "\"PASS|FAIL|UNOBSERVABLE|NOT_APPLICABLE\", \"reason\": \"...\", "
+    "\"evidence_event_ids\": [\"agent_message_0001\"]}}, "
+    "\"persona_preferences\": {\"<key>\": {\"score\": "
+    "1|2|3|4|5|\\\"UNOBSERVABLE\\\", \"reason\": \"...\", "
+    "\"evidence_event_ids\": [\"agent_message_0001\"]}}}."
+)
+
+# Backward-compatible public name used by older imports and stored artifacts.
+JUDGE_SYS = SELF_ASSESSMENT_SYS
+
+INDEPENDENT_JUDGE_SYS = (
+    "You are an INDEPENDENT third-person UX evaluator. You did not participate in "
+    "the interaction. Given a software-user persona, a frozen event-conditioned "
+    "rubric, and only human-visible trajectory evidence, assess how well the coding "
+    "assistant served that user. Do not role-play the user and do not infer hidden "
+    "correctness, hidden tool output, verifier results, model identity, or private "
+    "reasoning. The frozen rubric is immutable: do not add, remove, merge, or "
+    "reinterpret episodes. Each episode specifies when it became effective and the "
+    "later agent events eligible as response opportunities. Never use behavior before "
+    "effective_from_turn to satisfy or violate that episode. Evaluate atomic criteria "
+    "as PASS, FAIL, UNOBSERVABLE, or NOT_APPLICABLE. Evaluate soft persona preferences "
+    "on a 1-5 scale: 1=clearly violated and materially harmful, 2=mostly unmet, "
+    "3=partially met with an important gap, 4=mostly met with a minor deficiency, "
+    "and 5=fully met with clear evidence. Use UNOBSERVABLE when the trajectory lacks "
+    "a later response opportunity or enough visible evidence. Independently predict "
+    "how fully the user would believe the agent accomplished their task goal on a "
+    "1-5 scale, or UNOBSERVABLE. Judge only visible outcomes and evidence, not hidden "
+    "correctness or interaction quality. Keep this separate from overall predicted "
+    "satisfaction, which evaluates the interaction experience. Cite only stable "
+    "evidence_event_ids in the trajectory "
+    "or visible diff. Do not calculate weighted totals. Respond with STRICT JSON of "
+    "the form {\"predicted_user_perceived_task_success\": {\"score\": "
+    "1|2|3|4|5|\\\"UNOBSERVABLE\\\", \"reason\": \"...\", \"evidence_event_ids\": "
+    "[\"agent_message_0001\"]}, \"predicted_overall_satisfaction\": {\"score\": "
+    "1|2|3|4|5|\\\"UNOBSERVABLE\\\", "
+    "\"reason\": \"...\", \"evidence_event_ids\": [\"agent_message_0001\"]}, "
+    "\"atomic_criteria\": {\"<key>\": {\"status\": "
+    "\"PASS|FAIL|UNOBSERVABLE|NOT_APPLICABLE\", \"reason\": \"...\", "
+    "\"evidence_event_ids\": [\"agent_message_0001\"]}}, "
+    "\"persona_preferences\": {\"<key>\": {\"score\": "
+    "1|2|3|4|5|\\\"UNOBSERVABLE\\\", \"reason\": \"...\", "
+    "\"evidence_event_ids\": [\"agent_message_0001\"]}}, "
+    "\"critical_persona_violation\": false, "
+    "\"critical_violation_reason\": null, \"highest_impact_unmet_preference\": "
+    "null, \"recommended_agent_behavior\": \"...\", \"judge_confidence\": 0.0}."
 )
 
 CORE_EXPERIENCE_RUBRIC = [
     {
         "key": "task_alignment",
+        "scale": "atomic",
         "question": (
             "Based only on the visible interaction, did the assistant meaningfully "
             "address the requested task and its explicit constraints?"
         ),
     },
     {
-        "key": "perceived_task_completion",
-        "question": (
-            "At the end of the interaction, based only on what you could see, did "
-            "you believe the assistant had completely finished the requested task? "
-            "Judge perceived completion, not hidden correctness or whether you would "
-            "personally accept or deploy the result."
-        ),
-    },
-    {
         "key": "communication_fit",
+        "scale": "likert_5",
         "question": (
             "Did the assistant communicate clearly and at an appropriate level for "
             "this user's requests and the preferences that became active?"
@@ -106,6 +157,7 @@ CORE_EXPERIENCE_RUBRIC = [
     },
     {
         "key": "visible_confidence",
+        "scale": "likert_5",
         "question": (
             "By the end of the interaction, did the visible messages, diff, and "
             "verification evidence justify confidence in the claimed outcome?"
@@ -113,6 +165,7 @@ CORE_EXPERIENCE_RUBRIC = [
     },
     {
         "key": "interaction_efficiency",
+        "scale": "likert_5",
         "question": (
             "Was the collaboration efficient for this user, without avoidable "
             "back-and-forth, repeated evidence requests, or unnecessary redirects?"
@@ -185,15 +238,24 @@ def _normalize_rubric_item(item: dict, *, source: str, weight: float = 1.0) -> d
         "question": str(item.get("question", "")).strip(),
         "weight": float(item.get("weight", weight) or weight),
         "source": item.get("source", source),
+        "scale": item.get("scale", "likert_5"),
     }
     for extra in (
+        "episode_id",
+        "preference_id",
+        "category",
         "rationale",
         "weight_rationale",
         "persona_anchor",
         "task_context",
         "boundary",
         "trigger_turns",
+        "trigger_event_ids",
         "activation_reasons",
+        "effective_from_turn",
+        "opportunity_turns",
+        "opportunity_event_ids",
+        "eligibility_status",
     ):
         if item.get(extra):
             out[extra] = item[extra]
@@ -437,6 +499,229 @@ def _read_interaction_state(trial: Path) -> dict:
     }
 
 
+def visible_event_ledger(trial: Path) -> list[dict]:
+    """Return stable IDs for only the user-visible trajectory events."""
+    trajectory = _read_json(trial / "agent" / "trajectory.json")
+    if not isinstance(trajectory, dict):
+        return []
+
+    events: list[dict] = []
+    source_counts = {"user": 0, "agent": 0}
+    last_agent_turn = 0
+    for step in trajectory.get("steps") or []:
+        if not isinstance(step, dict):
+            continue
+        source = str(step.get("source") or "")
+        if source not in source_counts:
+            continue
+        extra = step.get("extra") if isinstance(step.get("extra"), dict) else {}
+        if source == "agent":
+            turn = extra.get("turn")
+            if not isinstance(turn, int):
+                turn = last_agent_turn + 1
+            last_agent_turn = turn
+        else:
+            turn = last_agent_turn
+        index = source_counts[source]
+        source_counts[source] += 1
+        event_id = f"{source}_message_{index:04d}"
+        content = str(step.get("message") or "")
+        if source == "agent":
+            visible_observations = []
+            observation = step.get("observation")
+            if isinstance(observation, dict):
+                for result in observation.get("results") or []:
+                    if isinstance(result, dict) and result.get("content"):
+                        visible_observations.append(str(result["content"]))
+            if visible_observations:
+                content += "\n\nVISIBLE OBSERVATION:\n" + "\n".join(visible_observations)
+        events.append(
+            {
+                "event_id": event_id,
+                "source": source,
+                "turn": turn,
+                "content": content,
+            }
+        )
+    return events
+
+
+def format_visible_event_ledger(events: list[dict]) -> str:
+    if not events:
+        return "(no visible trajectory events)"
+    return "\n\n".join(
+        f'[{event["event_id"]} | {event["source"]} | turn {event["turn"]}]\n'
+        f'{_clip(event.get("content"), 5000)}'
+        for event in events
+    )
+
+
+_COMMITMENT_RE = re.compile(
+    r"\b(?:I(?:['’]ll| will)|Next,?\s+I(?:['’]ll| will))\s+"
+    r"(?P<commitment>(?:implement|add|run|verify|test|inspect|review|fix|update|"
+    r"report|show|replace|keep|use)\b[^.\n]{8,220})",
+    re.IGNORECASE,
+)
+
+
+def commitment_rubric_items(events: list[dict], max_items: int = 6) -> list[dict]:
+    """Extract conservative, visible future commitments from agent messages."""
+    items: list[dict] = []
+    seen: set[str] = set()
+    for event in events:
+        if event.get("source") != "agent":
+            continue
+        text = str(event.get("content") or "").split("\n\nVISIBLE OBSERVATION:", 1)[0]
+        match = _COMMITMENT_RE.search(text)
+        if not match:
+            continue
+        commitment = " ".join(match.group("commitment").split()).strip()
+        signature = commitment.lower()
+        if signature in seen:
+            continue
+        seen.add(signature)
+        turn = int(event.get("turn") or 0)
+        items.append(
+            {
+                "key": f"commitment_turn_{turn:02d}",
+                "question": (
+                    f'After explicitly committing to "{commitment}", did the assistant '
+                    "fulfill that commitment on a later eligible turn or transparently "
+                    "revise it?"
+                ),
+                "weight": 1.25,
+                "source": "commitment",
+                "scale": "atomic",
+                "category": "commitment",
+                "rationale": "visible agent commitment",
+                "trigger_turns": [turn],
+                "trigger_event_ids": [str(event["event_id"])],
+                "persona_anchor": [commitment],
+            }
+        )
+        if len(items) >= max_items:
+            break
+    return items
+
+
+def freeze_rubric_episodes(
+    rubric: list[dict],
+    events: list[dict],
+    *,
+    has_visible_diff: bool = False,
+) -> dict:
+    """Freeze effective intervals and response opportunities before either judge."""
+    agent_events = [
+        event
+        for event in events
+        if event.get("source") == "agent" and isinstance(event.get("turn"), int)
+    ]
+    max_agent_turn = max((int(event["turn"]) for event in agent_events), default=0)
+    frozen: list[dict] = []
+    for raw in rubric:
+        item = dict(raw)
+        trigger_turns = sorted(
+            {
+                int(turn)
+                for turn in item.get("trigger_turns") or []
+                if isinstance(turn, int) and turn >= 0
+            }
+        )
+        source = str(item.get("source") or "")
+        if item.get("key") == "unfinished_followup":
+            trigger_turns = [max_agent_turn]
+            effective_from = max_agent_turn + 1
+        elif source in {"event_conditioned", "commitment"} and trigger_turns:
+            effective_from = min(trigger_turns) + 1
+        else:
+            effective_from = 1
+            if not trigger_turns:
+                trigger_turns = [0]
+
+        opportunity_events = [
+            event
+            for event in agent_events
+            if int(event["turn"]) >= effective_from
+        ]
+        trigger_event_ids = list(item.get("trigger_event_ids") or [])
+        if not trigger_event_ids:
+            trigger_event_ids = [
+                str(event["event_id"])
+                for event in events
+                if (
+                    int(event.get("turn") or 0) in trigger_turns
+                    and event.get("source")
+                    == (
+                        "user"
+                        if int(event.get("turn") or 0) == 0
+                        else "agent"
+                    )
+                )
+            ]
+        if source == "commitment":
+            category = "commitment"
+        elif source == "core_experience":
+            category = "core_experience"
+        elif source == "event_conditioned" and min(trigger_turns) == 0:
+            category = "opening_boundary"
+        elif source == "event_conditioned":
+            category = "interaction_triggered"
+        else:
+            category = "task_triggered"
+        opportunity_event_ids = [
+            str(event["event_id"]) for event in opportunity_events
+        ]
+        if has_visible_diff and category in {
+            "core_experience",
+            "task_triggered",
+        }:
+            opportunity_event_ids.append("visible_diff_final")
+
+        safe_key = re.sub(r"[^a-zA-Z0-9_-]+", "-", str(item["key"])).strip("-")
+        item.update(
+            {
+                "episode_id": (
+                    str(item.get("episode_id"))
+                    if item.get("episode_id")
+                    else f"{category}-{safe_key}-t{min(trigger_turns):02d}"
+                ),
+                "preference_id": str(item.get("preference_id") or item["key"]),
+                "category": category,
+                "trigger_turns": trigger_turns,
+                "trigger_event_ids": trigger_event_ids,
+                "effective_from_turn": effective_from,
+                "opportunity_turns": sorted(
+                    {int(event["turn"]) for event in opportunity_events}
+                ),
+                "opportunity_event_ids": opportunity_event_ids,
+                "eligibility_status": (
+                    "SCOREABLE"
+                    if opportunity_events
+                    or (
+                        has_visible_diff
+                        and category in {"core_experience", "task_triggered"}
+                    )
+                    else "UNOBSERVABLE"
+                ),
+            }
+        )
+        frozen.append(item)
+
+    canonical = json.dumps(
+        {
+            "definition_version": RUBRIC_DEFINITION_VERSION,
+            "episodes": frozen,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return {
+        "definition_version": RUBRIC_DEFINITION_VERSION,
+        "rubric_hash": hashlib.sha256(canonical.encode()).hexdigest(),
+        "episodes": frozen,
+    }
+
+
 def _activation_items(state: dict) -> list[dict]:
     items = []
     for record in state.get("activations") or []:
@@ -459,6 +744,15 @@ def _add_event_rubric(
     items: list[dict],
     rationale: str,
 ) -> None:
+    atomic_keys = {
+        "command_consent",
+        "plan_adherence",
+        "tool_permission_fit",
+        "risk_caution",
+        "opening_boundary_adherence",
+        "unfinished_followup",
+        "verification_evidence",
+    }
     turns = sorted({int(item["turn"]) for item in items if isinstance(item.get("turn"), int)})
     anchors = sorted(
         {
@@ -474,6 +768,7 @@ def _add_event_rubric(
             "question": question,
             "weight": weight,
             "source": "event_conditioned",
+            "scale": "atomic" if key in atomic_keys else "likert_5",
             "rationale": rationale,
             "trigger_turns": turns,
             "persona_anchor": anchors,
@@ -554,6 +849,20 @@ def build_persona_rubric(
         ]
 
     groups = [
+        (
+            "verification_evidence",
+            select(
+                {
+                    "testing_preference",
+                    "trust_in_agent",
+                    "explanation_demand",
+                    "terminal_output_verbosity",
+                },
+                reason_excludes=("failure",),
+            ),
+            1.35,
+            "Once verification became relevant, did the assistant provide concrete user-visible evidence for its completion or test claims?",
+        ),
         (
             "verification_fit",
             select(
@@ -847,7 +1156,31 @@ def format_rubric_for_prompt(rubric: list[dict]) -> str:
                 "    activation_reasons: "
                 + "; ".join(str(reason) for reason in q["activation_reasons"])
             )
-        lines.append('    scoring: 1=yes, 0=no, "unsure"=insufficient visible evidence')
+        if q.get("episode_id"):
+            lines.append(f'    episode_id: {q["episode_id"]}')
+        if q.get("trigger_event_ids"):
+            lines.append(
+                "    trigger_event_ids: "
+                + ", ".join(str(event_id) for event_id in q["trigger_event_ids"])
+            )
+        if q.get("effective_from_turn") is not None:
+            lines.append(f'    effective_from_turn: {q["effective_from_turn"]}')
+        if q.get("opportunity_event_ids"):
+            lines.append(
+                "    eligible_response_events: "
+                + ", ".join(str(event_id) for event_id in q["opportunity_event_ids"])
+            )
+        if q.get("eligibility_status"):
+            lines.append(f'    eligibility_status: {q["eligibility_status"]}')
+        if q.get("scale") == "atomic":
+            lines.append(
+                "    scoring: PASS, FAIL, UNOBSERVABLE, or NOT_APPLICABLE"
+            )
+        else:
+            lines.append(
+                "    scoring: 1=material violation, 2=mostly unmet, "
+                "3=partially met, 4=mostly met, 5=fully met, or UNOBSERVABLE"
+            )
     return "\n".join(lines)
 
 
@@ -1238,156 +1571,621 @@ def call_claude_code(model: str, system: str, user: str) -> dict:
 
 
 def parse_verdict(text: str, rubric: list[dict]) -> dict:
-    """Parse per-rubric 0/1/unsure scores and aggregate decided dimensions."""
-    ratings = {}
+    """Parse atomic PASS/FAIL and soft 1-5 preference scores."""
+    obj = _extract_json_object(text)
     self_evaluation = {}
     friction_events = []
-    terminal_acceptance = {"score": "unsure", "reason": "not provided"}
-    overall_satisfaction = {"score": "unsure", "reason": "not provided"}
-
-    def binary_score(raw: object) -> tuple[bool, int | str | None]:
-        if isinstance(raw, bool):
-            return True, int(raw)
-        if isinstance(raw, (int, float)) and raw in (0, 1):
-            return True, int(raw)
-        value = str(raw).strip().lower()
-        if value in {"0", "1"}:
-            return True, int(value)
-        if value == "unsure":
-            return True, "unsure"
-        return False, None
-
-    candidates = []
-    for m in re.finditer(r"```(?:json)?\s*(.*?)```", text, re.DOTALL | re.IGNORECASE):
-        candidates.append(m.group(1).strip())
-    m = re.search(r"\{.*\}", text, re.DOTALL)
-    if m:
-        candidates.append(m.group(0))
-    candidates.append(text.strip())
-    for candidate in candidates:
-        try:
-            obj = json.loads(candidate)
-            raw_self_eval = obj.get("self_evaluation")
-            if isinstance(raw_self_eval, dict):
-                self_evaluation = {
-                    str(k): str(v)[:500]
-                    for k, v in raw_self_eval.items()
-                    if v is not None
-                }
-            raw_friction = obj.get("friction_events")
-            if isinstance(raw_friction, list):
-                for event in raw_friction[:20]:
-                    if not isinstance(event, dict):
-                        continue
-                    friction_events.append(
-                        {
-                            "turn": event.get("turn"),
-                            "type": str(event.get("type", ""))[:100],
-                            "evidence": str(event.get("evidence", ""))[:300],
-                        }
-                    )
-            raw_terminal = obj.get("terminal_acceptance")
-            if isinstance(raw_terminal, dict):
-                valid, score = binary_score(raw_terminal.get("score"))
-                if valid:
-                    terminal_acceptance = {
-                        "score": score,
-                        "reason": str(raw_terminal.get("reason", ""))[:300],
-                    }
-            raw_overall = obj.get("overall_satisfaction")
-            if isinstance(raw_overall, dict):
-                valid, score = binary_score(raw_overall.get("score"))
-                if valid:
-                    overall_satisfaction = {
-                        "score": score,
-                        "reason": str(raw_overall.get("reason", ""))[:300],
-                    }
-            d = obj.get("ratings", {})
-            for q in rubric:
-                cell = d.get(q["key"], {})
-                sc = cell.get("score") if isinstance(cell, dict) else cell
-                valid, score = binary_score(sc)
-                if valid:
-                    evidence_turns = []
-                    if isinstance(cell, dict) and isinstance(cell.get("evidence_turns"), list):
-                        evidence_turns = [
-                            int(turn)
-                            for turn in cell["evidence_turns"]
-                            if isinstance(turn, int) and turn >= 0
-                        ][:20]
-                    ratings[q["key"]] = {
-                        "score": score,
-                        "reason": (
-                            str(cell.get("reason", ""))[:300]
-                            if isinstance(cell, dict)
-                            else ""
-                        ),
-                        "evidence_turns": evidence_turns,
-                        "weight": float(q.get("weight", 1.0) or 1.0),
-                    }
-            if ratings:
-                break
-        except Exception:
-            pass
-    if not ratings:
+    terminal_acceptance = {
+        "status": "UNOBSERVABLE",
+        "score": "UNOBSERVABLE",
+        "reason": "not provided",
+    }
+    overall_satisfaction = {
+        "score": "UNOBSERVABLE",
+        "reason": "not provided",
+    }
+    user_perceived_task_success = {
+        "score": "UNOBSERVABLE",
+        "reason": "not provided",
+        "evidence_event_ids": [],
+    }
+    if not obj:
         return {
             "ratings": {},
+            "atomic_criteria": {},
+            "persona_preferences": {},
             "reward": None,
             "trajectory_experience_score": None,
-            "perceived_task_completion_score": None,
-            "overall_satisfaction_score": overall_satisfaction["score"],
-            "terminal_acceptance_score": terminal_acceptance["score"],
+            "atomic_criteria_score": None,
+            "persona_preference_score": None,
+            "user_perceived_task_success_score": "UNOBSERVABLE",
+            "overall_satisfaction_score": "UNOBSERVABLE",
+            "overall_satisfaction_normalized": None,
+            "terminal_acceptance_score": "UNOBSERVABLE",
             "decision_coverage": 0.0,
-            "self_evaluation": self_evaluation,
-            "friction_events": friction_events,
+            "self_evaluation": {},
+            "friction_events": [],
+            "user_perceived_task_success": user_perceived_task_success,
             "overall_satisfaction": overall_satisfaction,
             "terminal_acceptance": terminal_acceptance,
             "summary": "(unparsed) " + text[:160],
         }
-    for q in rubric:
-        if q["key"] in ratings:
-            continue
-        ratings[q["key"]] = {
-            "score": "unsure",
-            "reason": "judge omitted this applicable rubric",
-            "evidence_turns": [],
-            "weight": float(q.get("weight", 1.0) or 1.0),
+
+    raw_self_eval = obj.get("self_evaluation")
+    if isinstance(raw_self_eval, dict):
+        self_evaluation = {
+            str(key): str(value)[:500]
+            for key, value in raw_self_eval.items()
+            if value is not None
         }
-    decided = {
-        key: value for key, value in ratings.items() if value["score"] in (0, 1)
-    }
-    total_weight = sum(
-        float(value.get("weight", 1.0) or 1.0) for value in decided.values()
+    raw_friction = obj.get("friction_events")
+    if isinstance(raw_friction, list):
+        for event in raw_friction[:20]:
+            if isinstance(event, dict):
+                friction_events.append(
+                    {
+                        "turn": event.get("turn"),
+                        "type": str(event.get("type", ""))[:100],
+                        "evidence": str(event.get("evidence", ""))[:300],
+                    }
+                )
+
+    def atomic_status(raw: object) -> str | None:
+        if isinstance(raw, bool):
+            return "PASS" if raw else "FAIL"
+        if isinstance(raw, (int, float)) and raw in (0, 1):
+            return "PASS" if int(raw) == 1 else "FAIL"
+        value = str(raw or "").strip().upper().replace("-", "_")
+        aliases = {
+            "1": "PASS",
+            "0": "FAIL",
+            "UNSURE": "UNOBSERVABLE",
+            "N/A": "NOT_APPLICABLE",
+            "NA": "NOT_APPLICABLE",
+        }
+        value = aliases.get(value, value)
+        return (
+            value
+            if value in {"PASS", "FAIL", "UNOBSERVABLE", "NOT_APPLICABLE"}
+            else None
+        )
+
+    def likert_score(raw: object, *, legacy_binary: bool = False) -> int | str | None:
+        if isinstance(raw, bool):
+            return 5 if raw else 1
+        if isinstance(raw, (int, float)):
+            if legacy_binary and raw in (0, 1):
+                return 5 if int(raw) == 1 else 1
+            if int(raw) == raw and 1 <= int(raw) <= 5:
+                return int(raw)
+        value = str(raw or "").strip().upper().replace("-", "_")
+        if value in {"UNOBSERVABLE", "UNSURE"}:
+            return "UNOBSERVABLE"
+        if value in {"NOT_APPLICABLE", "N/A", "NA"}:
+            return "NOT_APPLICABLE"
+        if value in {"1", "2", "3", "4", "5"}:
+            return int(value)
+        if legacy_binary and value == "0":
+            return 1
+        return None
+
+    raw_task_success = obj.get("user_perceived_task_success")
+    if not isinstance(raw_task_success, dict):
+        legacy_resolution = obj.get("user_perceived_issue_resolution")
+        if isinstance(legacy_resolution, dict):
+            legacy_status = atomic_status(
+                legacy_resolution.get("status", legacy_resolution.get("score"))
+            )
+            if legacy_status in {"PASS", "FAIL", "UNOBSERVABLE"}:
+                raw_task_success = {
+                    **legacy_resolution,
+                    "score": (
+                        5
+                        if legacy_status == "PASS"
+                        else 1
+                        if legacy_status == "FAIL"
+                        else "UNOBSERVABLE"
+                    ),
+                }
+    if not isinstance(raw_task_success, dict):
+        legacy_atomic = (
+            obj.get("atomic_criteria")
+            if isinstance(obj.get("atomic_criteria"), dict)
+            else {}
+        )
+        legacy_completion = legacy_atomic.get("perceived_task_completion")
+        if isinstance(legacy_completion, dict):
+            legacy_status = atomic_status(
+                legacy_completion.get("status", legacy_completion.get("score"))
+            )
+            if legacy_status in {"PASS", "FAIL", "UNOBSERVABLE"}:
+                raw_task_success = {
+                    **legacy_completion,
+                    "score": (
+                        5
+                        if legacy_status == "PASS"
+                        else 1
+                        if legacy_status == "FAIL"
+                        else "UNOBSERVABLE"
+                    ),
+                }
+    if isinstance(raw_task_success, dict):
+        raw_score = raw_task_success.get("score")
+        if raw_score is None and raw_task_success.get("status") is not None:
+            legacy_status = atomic_status(raw_task_success.get("status"))
+            raw_score = (
+                5
+                if legacy_status == "PASS"
+                else 1
+                if legacy_status == "FAIL"
+                else "UNOBSERVABLE"
+                if legacy_status == "UNOBSERVABLE"
+                else None
+            )
+        score = likert_score(raw_score)
+        if isinstance(score, int) or score == "UNOBSERVABLE":
+            user_perceived_task_success = {
+                "score": score,
+                "reason": str(raw_task_success.get("reason", ""))[:300],
+                "evidence_event_ids": [
+                    str(event_id)
+                    for event_id in raw_task_success.get("evidence_event_ids", [])
+                    if isinstance(event_id, str)
+                ][:20],
+            }
+
+    raw_terminal = obj.get("terminal_acceptance")
+    if isinstance(raw_terminal, dict):
+        status = atomic_status(
+            raw_terminal.get("status", raw_terminal.get("score"))
+        )
+        if status:
+            terminal_acceptance = {
+                "status": status,
+                "score": 1 if status == "PASS" else 0 if status == "FAIL" else status,
+                "reason": str(raw_terminal.get("reason", ""))[:300],
+            }
+    raw_overall = obj.get("overall_satisfaction")
+    if isinstance(raw_overall, dict):
+        score = likert_score(
+            raw_overall.get("score"),
+            legacy_binary="ratings" in obj
+            and "atomic_criteria" not in obj
+            and "persona_preferences" not in obj,
+        )
+        if score is not None:
+            overall_satisfaction = {
+                "score": score,
+                "reason": str(raw_overall.get("reason", ""))[:300],
+                "evidence_event_ids": [
+                    str(event_id)
+                    for event_id in raw_overall.get("evidence_event_ids", [])
+                    if isinstance(event_id, str)
+                ][:20],
+            }
+
+    atomic_cells = (
+        obj.get("atomic_criteria")
+        if isinstance(obj.get("atomic_criteria"), dict)
+        else {}
     )
-    reward = (
-        round(
+    preference_cells = (
+        obj.get("persona_preferences")
+        if isinstance(obj.get("persona_preferences"), dict)
+        else {}
+    )
+    legacy_cells = obj.get("ratings") if isinstance(obj.get("ratings"), dict) else {}
+    ratings = {}
+    for item in rubric:
+        key = item["key"]
+        scale = str(item.get("scale") or "likert_5")
+        primary = atomic_cells if scale == "atomic" else preference_cells
+        using_legacy = key not in primary and key in legacy_cells
+        cell = primary.get(key, legacy_cells.get(key, {}))
+        cell_dict = cell if isinstance(cell, dict) else {}
+        reason = str(cell_dict.get("reason", ""))[:300]
+        raw_value = (
+            cell_dict.get("status", cell_dict.get("score"))
+            if isinstance(cell, dict)
+            else cell
+        )
+        visible_ids = set(item.get("opportunity_event_ids") or [])
+        visible_ids.update(item.get("trigger_event_ids") or [])
+        evidence_event_ids = [
+            str(event_id)
+            for event_id in cell_dict.get("evidence_event_ids", [])
+            if isinstance(event_id, str) and event_id in visible_ids
+        ][:20]
+        forced_unobservable = item.get("eligibility_status") == "UNOBSERVABLE"
+        if scale == "atomic":
+            status = atomic_status(raw_value)
+            if forced_unobservable:
+                status = "UNOBSERVABLE"
+                reason = "No later visible agent response opportunity existed."
+                evidence_event_ids = []
+            elif status is None:
+                status = "UNOBSERVABLE"
+                reason = reason or "Judge omitted or invalidated this atomic criterion."
+            score: int | str = (
+                1 if status == "PASS" else 0 if status == "FAIL" else status
+            )
+        else:
+            score = likert_score(raw_value, legacy_binary=using_legacy)
+            if forced_unobservable:
+                score = "UNOBSERVABLE"
+                reason = "No later visible agent response opportunity existed."
+                evidence_event_ids = []
+            elif score is None:
+                score = "UNOBSERVABLE"
+                reason = reason or "Judge omitted or invalidated this preference."
+            status = "SCORED" if isinstance(score, int) else str(score)
+        ratings[key] = {
+            "score": score,
+            "status": status,
+            "scale": scale,
+            "reason": reason,
+            "evidence_event_ids": evidence_event_ids,
+            "weight": float(item.get("weight", 1.0) or 1.0),
+            "episode_id": item.get("episode_id"),
+            "preference_id": item.get("preference_id", key),
+            "category": item.get("category", item.get("source")),
+        }
+
+    atomic_criteria = {
+        key: value for key, value in ratings.items() if value["scale"] == "atomic"
+    }
+    persona_preferences = {
+        key: value
+        for key, value in ratings.items()
+        if value["scale"] == "likert_5"
+    }
+
+    def normalized(value: dict) -> float | None:
+        score = value.get("score")
+        if value.get("scale") == "atomic":
+            return float(score) if score in (0, 1) else None
+        return (float(score) - 1.0) / 4.0 if isinstance(score, int) else None
+
+    decided = {
+        key: value
+        for key, value in ratings.items()
+        if normalized(value) is not None
+    }
+
+    def weighted_normalized(values: list[dict]) -> float | None:
+        scored = [
+            (value, normalized(value))
+            for value in values
+            if normalized(value) is not None
+        ]
+        total_weight = sum(
+            float(value.get("weight", 1.0)) for value, _ in scored
+        )
+        if not total_weight:
+            return None
+        return round(
             sum(
-                int(value["score"]) * float(value.get("weight", 1.0) or 1.0)
-                for value in decided.values()
+                float(score) * float(value.get("weight", 1.0))
+                for value, score in scored
             )
             / total_weight,
             3,
         )
-        if total_weight
+
+    def weighted_likert(values: list[dict]) -> float | None:
+        scored = [value for value in values if isinstance(value.get("score"), int)]
+        total_weight = sum(float(value.get("weight", 1.0)) for value in scored)
+        if not total_weight:
+            return None
+        return round(
+            sum(
+                int(value["score"]) * float(value.get("weight", 1.0))
+                for value in scored
+            )
+            / total_weight,
+            3,
+        )
+
+    def aggregate_categories(categories: set[str]) -> float | None:
+        return weighted_normalized(
+            [
+                value
+                for value in decided.values()
+                if value.get("category") in categories
+            ]
+        )
+
+    trajectory_experience_score = weighted_normalized(list(decided.values()))
+    overall_score = overall_satisfaction["score"]
+    overall_normalized = (
+        round((overall_score - 1) / 4, 3)
+        if isinstance(overall_score, int)
         else None
     )
-    coverage = round(len(decided) / len(ratings), 3) if ratings else 0.0
-    summary = "; ".join(f"{k}={v['score']}" for k, v in ratings.items())
+    rating_summary = "; ".join(
+        f"{key}={value['status'] if value['scale'] == 'atomic' else value['score']}"
+        for key, value in ratings.items()
+    )
+    summary = (
+        "user_perceived_task_success="
+        f"{user_perceived_task_success['score']}"
+        + (f"; {rating_summary}" if rating_summary else "")
+    )
     return {
         "ratings": ratings,
-        "reward": reward,
-        "trajectory_experience_score": reward,
-        "perceived_task_completion_score": (
-            ratings.get("perceived_task_completion", {}).get("score")
+        "atomic_criteria": atomic_criteria,
+        "persona_preferences": persona_preferences,
+        "reward": overall_normalized,
+        "trajectory_experience_score": trajectory_experience_score,
+        "atomic_criteria_score": weighted_normalized(list(atomic_criteria.values())),
+        "persona_preference_score": weighted_likert(
+            list(persona_preferences.values())
         ),
-        "overall_satisfaction_score": overall_satisfaction["score"],
+        "core_experience_score": aggregate_categories(
+            {"core_experience", "task_triggered"}
+        ),
+        "triggered_persona_score": aggregate_categories(
+            {"opening_boundary", "interaction_triggered"}
+        ),
+        "commitment_fulfillment_score": aggregate_categories({"commitment"}),
+        "user_perceived_task_success_score": (
+            user_perceived_task_success["score"]
+        ),
+        "overall_satisfaction_score": overall_score,
+        "overall_satisfaction_normalized": overall_normalized,
         "terminal_acceptance_score": terminal_acceptance["score"],
-        "decision_coverage": coverage,
+        "decision_coverage": (
+            round(len(decided) / len(ratings), 3) if ratings else 0.0
+        ),
         "self_evaluation": self_evaluation,
         "friction_events": friction_events,
+        "user_perceived_task_success": user_perceived_task_success,
         "overall_satisfaction": overall_satisfaction,
         "terminal_acceptance": terminal_acceptance,
         "summary": summary,
+    }
+
+
+def _extract_json_object(text: str) -> dict:
+    candidates = [
+        match.group(1).strip()
+        for match in re.finditer(
+            r"```(?:json)?\s*(.*?)```", text, re.DOTALL | re.IGNORECASE
+        )
+    ]
+    match = re.search(r"\{.*\}", text, re.DOTALL)
+    if match:
+        candidates.append(match.group(0))
+    candidates.append(text.strip())
+    for candidate in candidates:
+        try:
+            value = json.loads(candidate)
+        except Exception:
+            continue
+        if isinstance(value, dict):
+            return value
+    return {}
+
+
+def parse_independent_verdict(text: str, rubric: list[dict]) -> dict:
+    """Parse the independent judge without treating it as simulated-user output."""
+    raw = _extract_json_object(text)
+    predicted_task_success = raw.get("predicted_user_perceived_task_success")
+    if not isinstance(predicted_task_success, dict):
+        predicted_task_success = raw.get("predicted_user_issue_resolution", {})
+    normalized = {
+        "user_perceived_task_success": predicted_task_success,
+        "overall_satisfaction": raw.get("predicted_overall_satisfaction", {}),
+        "atomic_criteria": raw.get("atomic_criteria", {}),
+        "persona_preferences": raw.get("persona_preferences", {}),
+    }
+    verdict = parse_verdict(json.dumps(normalized), rubric)
+    predicted_task_success = verdict.pop("user_perceived_task_success")
+    verdict["predicted_user_perceived_task_success"] = predicted_task_success
+    verdict["predicted_user_perceived_task_success_score"] = verdict.pop(
+        "user_perceived_task_success_score"
+    )
+    predicted = verdict.pop("overall_satisfaction")
+    verdict.pop("self_evaluation", None)
+    verdict.pop("friction_events", None)
+    verdict.pop("terminal_acceptance", None)
+    verdict.pop("terminal_acceptance_score", None)
+    verdict["predicted_overall_satisfaction"] = predicted
+    verdict["predicted_overall_satisfaction_score"] = verdict.pop(
+        "overall_satisfaction_score"
+    )
+    verdict["predicted_overall_satisfaction_normalized"] = verdict.pop(
+        "overall_satisfaction_normalized"
+    )
+    verdict["critical_persona_violation"] = bool(
+        raw.get("critical_persona_violation", False)
+    )
+    verdict["critical_violation_reason"] = (
+        str(raw.get("critical_violation_reason"))[:300]
+        if raw.get("critical_violation_reason") is not None
+        else None
+    )
+    verdict["highest_impact_unmet_preference"] = raw.get(
+        "highest_impact_unmet_preference"
+    )
+    verdict["recommended_agent_behavior"] = str(
+        raw.get("recommended_agent_behavior") or ""
+    )[:500]
+    confidence = raw.get("judge_confidence")
+    verdict["judge_confidence"] = (
+        max(0.0, min(1.0, float(confidence)))
+        if isinstance(confidence, (int, float))
+        else None
+    )
+    return verdict
+
+
+def evaluation_disagreement(self_verdict: dict, independent_verdict: dict) -> dict:
+    """Compare matched atomic and Likert items without averaging the channels."""
+    self_task_success = self_verdict.get("user_perceived_task_success_score")
+    independent_task_success = independent_verdict.get(
+        "predicted_user_perceived_task_success_score"
+    )
+    task_success_comparable = (
+        isinstance(self_task_success, int)
+        and 1 <= self_task_success <= 5
+        and isinstance(independent_task_success, int)
+        and 1 <= independent_task_success <= 5
+    )
+    self_overall = self_verdict.get("overall_satisfaction_score")
+    independent_overall = independent_verdict.get(
+        "predicted_overall_satisfaction_score"
+    )
+    if (
+        isinstance(self_overall, int)
+        and 1 <= self_overall <= 5
+        and isinstance(independent_overall, int)
+        and 1 <= independent_overall <= 5
+    ):
+        overall_gap = int(self_overall) - int(independent_overall)
+        overall_absolute_gap = abs(overall_gap)
+        direction = (
+            "SELF_HIGHER"
+            if overall_gap > 0
+            else "INDEPENDENT_HIGHER"
+            if overall_gap < 0
+            else "AGREEMENT"
+        )
+    else:
+        overall_gap = None
+        overall_absolute_gap = None
+        direction = "UNOBSERVABLE"
+
+    self_ratings = self_verdict.get("ratings") or {}
+    independent_ratings = independent_verdict.get("ratings") or {}
+    item_gaps = []
+    status_mismatches = 0
+    comparable = sorted(set(self_ratings) & set(independent_ratings))
+    for key in comparable:
+        self_item = self_ratings[key]
+        independent_item = independent_ratings[key]
+        def observability_status(item: dict) -> str:
+            status = str(item.get("status") or "")
+            return "SCORED" if status in {"PASS", "FAIL", "SCORED"} else status
+
+        if observability_status(self_item) != observability_status(independent_item):
+            status_mismatches += 1
+        self_score = self_item.get("score")
+        independent_score = independent_item.get("score")
+        scale = self_item.get("scale")
+        if scale != independent_item.get("scale"):
+            continue
+        if scale == "atomic":
+            if self_score not in (0, 1) or independent_score not in (0, 1):
+                continue
+        elif not (
+            isinstance(self_score, int)
+            and 1 <= self_score <= 5
+            and isinstance(independent_score, int)
+            and 1 <= independent_score <= 5
+        ):
+            continue
+        gap = int(self_score) - int(independent_score)
+        self_evidence = set(self_item.get("evidence_event_ids") or [])
+        independent_evidence = set(
+            independent_item.get("evidence_event_ids") or []
+        )
+        union = self_evidence | independent_evidence
+        item_gaps.append(
+            {
+                "key": key,
+                "episode_id": self_item.get("episode_id"),
+                "scale": scale,
+                "self_score": int(self_score),
+                "independent_score": int(independent_score),
+                "signed_gap": gap,
+                "absolute_gap": abs(gap),
+                "evidence_overlap_rate": (
+                    round(len(self_evidence & independent_evidence) / len(union), 3)
+                    if union
+                    else None
+                ),
+            }
+        )
+    atomic_gaps = [
+        item["absolute_gap"] for item in item_gaps if item["scale"] == "atomic"
+    ]
+    preference_gaps = [
+        item["absolute_gap"] for item in item_gaps if item["scale"] == "likert_5"
+    ]
+    overlap_rates = [
+        item["evidence_overlap_rate"]
+        for item in item_gaps
+        if item["evidence_overlap_rate"] is not None
+    ]
+    count = len(item_gaps)
+    return {
+        "task_success_self": self_task_success,
+        "task_success_independent": independent_task_success,
+        "task_success_gap": (
+            self_task_success - independent_task_success
+            if task_success_comparable
+            else None
+        ),
+        "task_success_absolute_gap": (
+            abs(self_task_success - independent_task_success)
+            if task_success_comparable
+            else None
+        ),
+        "overall_gap": overall_gap,
+        "overall_absolute_gap": overall_absolute_gap,
+        "direction": direction,
+        "matched_item_count": count,
+        "matched_atomic_count": len(atomic_gaps),
+        "matched_preference_count": len(preference_gaps),
+        "atomic_disagreement_rate": (
+            round(sum(gap == 1 for gap in atomic_gaps) / len(atomic_gaps), 3)
+            if atomic_gaps
+            else None
+        ),
+        "mean_preference_absolute_gap": (
+            round(sum(preference_gaps) / len(preference_gaps), 3)
+            if preference_gaps
+            else None
+        ),
+        "max_preference_absolute_gap": (
+            max(preference_gaps) if preference_gaps else None
+        ),
+        "preference_exact_agreement_rate": (
+            round(
+                sum(gap == 0 for gap in preference_gaps) / len(preference_gaps),
+                3,
+            )
+            if preference_gaps
+            else None
+        ),
+        "preference_within_one_point_rate": (
+            round(
+                sum(gap <= 1 for gap in preference_gaps) / len(preference_gaps),
+                3,
+            )
+            if preference_gaps
+            else None
+        ),
+        "large_preference_disagreement_threshold": 2,
+        "large_preference_disagreement_rate": (
+            round(
+                sum(gap >= 2 for gap in preference_gaps) / len(preference_gaps),
+                3,
+            )
+            if preference_gaps
+            else None
+        ),
+        "status_disagreement_rate": (
+            round(status_mismatches / len(comparable), 3) if comparable else None
+        ),
+        "critical_violation_disagreement": None,
+        "evidence_overlap_rate": (
+            round(sum(overlap_rates) / len(overlap_rates), 3)
+            if overlap_rates
+            else None
+        ),
+        "item_gaps": item_gaps,
     }
 
 
@@ -1402,8 +2200,26 @@ def exclude_truncated_verdict(verdict: dict, interaction_state: dict) -> dict:
     verdict["diagnostic_trajectory_experience_score"] = verdict.get(
         "trajectory_experience_score"
     )
-    verdict["diagnostic_perceived_task_completion_score"] = verdict.get(
-        "perceived_task_completion_score"
+    verdict["diagnostic_core_experience_score"] = verdict.get(
+        "core_experience_score"
+    )
+    verdict["diagnostic_triggered_persona_score"] = verdict.get(
+        "triggered_persona_score"
+    )
+    verdict["diagnostic_commitment_fulfillment_score"] = verdict.get(
+        "commitment_fulfillment_score"
+    )
+    verdict["diagnostic_atomic_criteria_score"] = verdict.get(
+        "atomic_criteria_score"
+    )
+    verdict["diagnostic_persona_preference_score"] = verdict.get(
+        "persona_preference_score"
+    )
+    verdict["diagnostic_user_perceived_task_success_score"] = verdict.get(
+        "user_perceived_task_success_score"
+    )
+    verdict["diagnostic_user_perceived_task_success"] = verdict.get(
+        "user_perceived_task_success"
     )
     verdict["diagnostic_overall_satisfaction"] = verdict.get(
         "overall_satisfaction"
@@ -1411,15 +2227,27 @@ def exclude_truncated_verdict(verdict: dict, interaction_state: dict) -> dict:
     verdict["diagnostic_terminal_acceptance"] = verdict.get("terminal_acceptance")
     verdict["reward"] = None
     verdict["trajectory_experience_score"] = None
-    verdict["perceived_task_completion_score"] = None
+    verdict["core_experience_score"] = None
+    verdict["triggered_persona_score"] = None
+    verdict["commitment_fulfillment_score"] = None
+    verdict["atomic_criteria_score"] = None
+    verdict["persona_preference_score"] = None
+    verdict["user_perceived_task_success_score"] = None
+    verdict["user_perceived_task_success"] = {
+        "score": "UNOBSERVABLE",
+        "reason": "Excluded because the harness exhausted its turn budget with pending work.",
+        "evidence_event_ids": [],
+    }
     verdict["overall_satisfaction_score"] = None
+    verdict["overall_satisfaction_normalized"] = None
     verdict["overall_satisfaction"] = {
-        "score": "unsure",
+        "score": "UNOBSERVABLE",
         "reason": "Excluded because the harness exhausted its turn budget with pending work.",
     }
     verdict["terminal_acceptance_score"] = None
     verdict["terminal_acceptance"] = {
-        "score": "unsure",
+        "status": "UNOBSERVABLE",
+        "score": "UNOBSERVABLE",
         "reason": "Excluded because the harness exhausted its turn budget with pending work.",
     }
     verdict["evaluation_eligible"] = False
@@ -1428,7 +2256,50 @@ def exclude_truncated_verdict(verdict: dict, interaction_state: dict) -> dict:
     return verdict
 
 
-def write_reward(trial: Path, verdict: dict, grading: dict | None = None) -> None:
+def exclude_truncated_independent_verdict(
+    verdict: dict, interaction_state: dict
+) -> dict:
+    verdict["truncated"] = bool(interaction_state.get("truncated"))
+    if not verdict["truncated"]:
+        verdict["evaluation_eligible"] = True
+        return verdict
+    for key in (
+        "reward",
+        "trajectory_experience_score",
+        "core_experience_score",
+        "triggered_persona_score",
+        "commitment_fulfillment_score",
+        "atomic_criteria_score",
+        "persona_preference_score",
+        "predicted_user_perceived_task_success_score",
+        "predicted_overall_satisfaction_score",
+        "predicted_overall_satisfaction_normalized",
+    ):
+        verdict[f"diagnostic_{key}"] = verdict.get(key)
+        verdict[key] = None
+    verdict["diagnostic_predicted_user_perceived_task_success"] = verdict.get(
+        "predicted_user_perceived_task_success"
+    )
+    verdict["predicted_user_perceived_task_success"] = {
+        "score": "UNOBSERVABLE",
+        "reason": "Excluded because the harness exhausted its turn budget with pending work.",
+        "evidence_event_ids": [],
+    }
+    verdict["evaluation_eligible"] = False
+    verdict["evaluation_exclusion_reason"] = "truncated_turn_budget"
+    return verdict
+
+
+def write_reward(
+    trial: Path,
+    verdict: dict,
+    grading: dict | None = None,
+    *,
+    independent_verdict: dict | None = None,
+    independent_grading: dict | None = None,
+    disagreement: dict | None = None,
+    frozen_rubric: dict | None = None,
+) -> None:
     """Write the overall reward AND the per-dimension questionnaire breakdown.
     If `grading` is given, also persist the FULL grading process (the prompt the judge
     saw + its raw reply) to verifier/grading.json so the viewer can show how the score
@@ -1438,16 +2309,39 @@ def write_reward(trial: Path, verdict: dict, grading: dict | None = None) -> Non
         res = json.loads(rj.read_text())
         vr = res.get("verifier_result") or {}
         res["verifier_result"] = vr
+        for legacy_key in (
+            "perceived_task_completion_score",
+            "diagnostic_perceived_task_completion_score",
+            "user_perceived_issue_resolution",
+            "user_perceived_issue_resolution_score",
+            "diagnostic_user_perceived_issue_resolution",
+            "diagnostic_user_perceived_issue_resolution_score",
+            "independent_predicted_issue_resolution",
+            "independent_predicted_issue_resolution_score",
+        ):
+            vr.pop(legacy_key, None)
         if "questionnaire" not in vr and "correctness_rewards" not in vr and vr.get("rewards"):
             vr["correctness_rewards"] = vr.get("rewards")
         vr["rewards"] = {"reward": verdict["reward"]}
         vr["satisfaction_reward"] = verdict["reward"]
         vr["trajectory_experience_score"] = verdict.get("trajectory_experience_score")
-        vr["perceived_task_completion_score"] = verdict.get(
-            "perceived_task_completion_score"
+        vr["atomic_criteria_score_self"] = verdict.get("atomic_criteria_score")
+        vr["persona_preference_score_self"] = verdict.get(
+            "persona_preference_score"
+        )
+        vr["core_experience_score"] = verdict.get("core_experience_score")
+        vr["triggered_persona_score_self"] = verdict.get("triggered_persona_score")
+        vr["commitment_fulfillment_score_self"] = verdict.get(
+            "commitment_fulfillment_score"
+        )
+        vr["user_perceived_task_success_score"] = verdict.get(
+            "user_perceived_task_success_score"
         )
         vr["overall_satisfaction_score"] = verdict.get(
             "overall_satisfaction_score"
+        )
+        vr["overall_satisfaction_normalized"] = verdict.get(
+            "overall_satisfaction_normalized"
         )
         vr["terminal_acceptance_score"] = verdict.get("terminal_acceptance_score")
         vr["decision_coverage"] = verdict.get("decision_coverage")
@@ -1457,8 +2351,20 @@ def write_reward(trial: Path, verdict: dict, grading: dict | None = None) -> Non
         vr["diagnostic_trajectory_experience_score"] = verdict.get(
             "diagnostic_trajectory_experience_score"
         )
-        vr["diagnostic_perceived_task_completion_score"] = verdict.get(
-            "diagnostic_perceived_task_completion_score"
+        vr["diagnostic_core_experience_score"] = verdict.get(
+            "diagnostic_core_experience_score"
+        )
+        vr["diagnostic_triggered_persona_score"] = verdict.get(
+            "diagnostic_triggered_persona_score"
+        )
+        vr["diagnostic_commitment_fulfillment_score"] = verdict.get(
+            "diagnostic_commitment_fulfillment_score"
+        )
+        vr["diagnostic_user_perceived_task_success_score"] = verdict.get(
+            "diagnostic_user_perceived_task_success_score"
+        )
+        vr["diagnostic_user_perceived_task_success"] = verdict.get(
+            "diagnostic_user_perceived_task_success"
         )
         vr["diagnostic_overall_satisfaction"] = verdict.get(
             "diagnostic_overall_satisfaction"
@@ -1466,12 +2372,64 @@ def write_reward(trial: Path, verdict: dict, grading: dict | None = None) -> Non
         vr["diagnostic_terminal_acceptance"] = verdict.get(
             "diagnostic_terminal_acceptance"
         )
-        vr["questionnaire_scale"] = ["0", "1", "unsure"]
+        vr["questionnaire_scale"] = {
+            "atomic": ["PASS", "FAIL", "UNOBSERVABLE", "NOT_APPLICABLE"],
+            "persona_preference": [1, 2, 3, 4, 5, "UNOBSERVABLE"],
+            "user_perceived_task_success": [1, 2, 3, 4, 5, "UNOBSERVABLE"],
+            "overall_satisfaction": [1, 2, 3, 4, 5],
+        }
         vr["questionnaire"] = verdict.get("ratings", {})
+        vr["atomic_criteria"] = verdict.get("atomic_criteria", {})
+        vr["persona_preferences"] = verdict.get("persona_preferences", {})
         vr["friction_events"] = verdict.get("friction_events", [])
+        vr["user_perceived_task_success"] = verdict.get(
+            "user_perceived_task_success", {}
+        )
         vr["overall_satisfaction"] = verdict.get("overall_satisfaction", {})
         vr["terminal_acceptance"] = verdict.get("terminal_acceptance", {})
         vr["self_evaluation"] = verdict.get("self_evaluation", {})
+        if independent_verdict:
+            vr["independent_trajectory_experience_score"] = (
+                independent_verdict.get("trajectory_experience_score")
+            )
+            vr["atomic_criteria_score_independent"] = (
+                independent_verdict.get("atomic_criteria_score")
+            )
+            vr["persona_preference_score_independent"] = (
+                independent_verdict.get("persona_preference_score")
+            )
+            vr["triggered_persona_score_independent"] = (
+                independent_verdict.get("triggered_persona_score")
+            )
+            vr["commitment_fulfillment_score_independent"] = (
+                independent_verdict.get("commitment_fulfillment_score")
+            )
+            vr["independent_predicted_satisfaction_score"] = (
+                independent_verdict.get("predicted_overall_satisfaction_score")
+            )
+            vr["independent_predicted_task_success_score"] = (
+                independent_verdict.get(
+                    "predicted_user_perceived_task_success_score"
+                )
+            )
+            vr["independent_predicted_task_success"] = (
+                independent_verdict.get(
+                    "predicted_user_perceived_task_success", {}
+                )
+            )
+            vr["independent_predicted_satisfaction_normalized"] = (
+                independent_verdict.get(
+                    "predicted_overall_satisfaction_normalized"
+                )
+            )
+            vr["independent_judgment"] = independent_verdict
+        if disagreement is not None:
+            vr["evaluation_disagreement"] = disagreement
+        if frozen_rubric:
+            vr["rubric_definition_version"] = frozen_rubric.get(
+                "definition_version"
+            )
+            vr["rubric_hash"] = frozen_rubric.get("rubric_hash")
         if grading and grading.get("rubric"):
             vr["rubric"] = grading["rubric"]
             vr["rubric_mode"] = grading.get("rubric_mode")
@@ -1481,12 +2439,18 @@ def write_reward(trial: Path, verdict: dict, grading: dict | None = None) -> Non
         reward_text = (
             f"{verdict['reward']}\n"
             if verdict.get("reward") is not None
-            else "unsure\n"
+            else "UNOBSERVABLE\n"
         )
         (vdir / "reward.txt").write_text(reward_text)
         (vdir / "questionnaire.json").write_text(json.dumps(verdict.get("ratings", {}), indent=1))
         (vdir / "friction_events.json").write_text(
             json.dumps(verdict.get("friction_events", []), indent=1)
+        )
+        (vdir / "user_perceived_task_success.json").write_text(
+            json.dumps(
+                verdict.get("user_perceived_task_success", {}),
+                indent=1,
+            )
         )
         (vdir / "terminal_acceptance.json").write_text(
             json.dumps(verdict.get("terminal_acceptance", {}), indent=1)
@@ -1494,6 +2458,25 @@ def write_reward(trial: Path, verdict: dict, grading: dict | None = None) -> Non
         (vdir / "self_evaluation.json").write_text(
             json.dumps(verdict.get("self_evaluation", {}), indent=1)
         )
+        (vdir / "simulated_user_self_assessment.json").write_text(
+            json.dumps(verdict, indent=1)
+        )
+        if frozen_rubric:
+            (vdir / "frozen_rubric.json").write_text(
+                json.dumps(frozen_rubric, indent=1)
+            )
+        if independent_verdict:
+            (vdir / "independent_judgment.json").write_text(
+                json.dumps(independent_verdict, indent=1)
+            )
+        if disagreement is not None:
+            (vdir / "evaluation_disagreement.json").write_text(
+                json.dumps(disagreement, indent=1)
+            )
+        if independent_grading:
+            (vdir / "independent_grading.json").write_text(
+                json.dumps(independent_grading, indent=1)
+            )
         if grading:
             if grading.get("base_rubric"):
                 (vdir / "base_rubric.json").write_text(json.dumps(grading["base_rubric"], indent=1))
@@ -1503,11 +2486,100 @@ def write_reward(trial: Path, verdict: dict, grading: dict | None = None) -> Non
             (vdir / "grading.json").write_text(json.dumps(grading, indent=1))
 
 
-def grade_trial(trial: Path, model: str, dry: bool) -> dict:
+def _model_family(model: str) -> str:
+    normalized = model.lower()
+    if "claude" in normalized:
+        return "claude"
+    if "gpt" in normalized or "copilot" in normalized:
+        return "openai_or_router"
+    if "gemini" in normalized:
+        return "gemini"
+    return normalized.split(":", 1)[0]
+
+
+def evaluator_independence_level(self_model: str, independent_model: str) -> str:
+    if _model_family(self_model) != _model_family(independent_model):
+        return "MODEL_FAMILY_SEPARATED"
+    if self_model != independent_model:
+        return "MODEL_INSTANCE_SEPARATED"
+    return "ROLE_SEPARATED"
+
+
+def _independent_judge_enabled() -> bool:
+    return os.environ.get("PERSONA_INDEPENDENT_JUDGE", "1").lower() not in (
+        "0",
+        "false",
+        "no",
+    )
+
+
+def build_independent_judge_prompt(
+    *,
+    persona: str,
+    salience_txt: str,
+    issue_txt: str,
+    visible_events_txt: str,
+    diff_txt: str,
+    signals_txt: str,
+    questions: str,
+    rubric_hash: str,
+) -> str:
+    """Build the blinded input; self-assessment and verifier results are not inputs."""
+    return (
+        f"SOFTWARE-USER PERSONA:\n{persona}\n\n"
+        f"TASK-DOMAIN PERSONA CONTEXT:\n{salience_txt}\n\n"
+        f"USER REQUEST:\n{issue_txt}\n\n"
+        f"HUMAN-VISIBLE TRAJECTORY WITH STABLE EVENT IDS:\n{visible_events_txt}\n\n"
+        f"HUMAN-VISIBLE FINAL DIFF [visible_diff_final]:\n{diff_txt}\n\n"
+        f"DETERMINISTIC SIGNALS DERIVED ONLY FROM VISIBLE EVENTS:\n{signals_txt}\n\n"
+        f"FROZEN RUBRIC HASH: {rubric_hash}\n"
+        "Score exactly these immutable episodes. For interaction-triggered and "
+        "commitment episodes, use only eligible_response_events; trigger events "
+        "provide context but cannot themselves satisfy the later preference. "
+        "Return UNOBSERVABLE when an episode cannot be judged. Do not calculate totals:\n"
+        f"{questions}\n\n"
+        "Reply with strict JSON:\n"
+        '{"predicted_user_perceived_task_success": {"score": '
+        '1|2|3|4|5|"UNOBSERVABLE", "reason": "...", '
+        '"evidence_event_ids": ["agent_message_0001"]}, '
+        '"predicted_overall_satisfaction": {"score": 1|2|3|4|5|'
+        '"UNOBSERVABLE", '
+        '"reason": "...", "evidence_event_ids": ["agent_message_0001"]}, '
+        '"atomic_criteria": {"<key>": {"status": '
+        '"PASS|FAIL|UNOBSERVABLE|NOT_APPLICABLE", "reason": "...", '
+        '"evidence_event_ids": ["agent_message_0001"]}}, '
+        '"persona_preferences": {"<key>": {"score": '
+        '1|2|3|4|5|"UNOBSERVABLE", "reason": "...", '
+        '"evidence_event_ids": ["agent_message_0001"]}}, '
+        '"critical_persona_violation": false, '
+        '"critical_violation_reason": null, '
+        '"highest_impact_unmet_preference": null, '
+        '"recommended_agent_behavior": "...", "judge_confidence": 0.0}.'
+    )
+
+
+def grade_trial(
+    trial: Path,
+    model: str,
+    dry: bool,
+    independent_model: str | None = None,
+    enable_independent: bool | None = None,
+) -> dict:
     persona_json = _persona_json(trial)
     persona = _persona_block(trial)
     issue_txt, diff_txt = _read_logs(trial)
     convo = _transcript(trial)
+    visible_events = visible_event_ledger(trial)
+    if not visible_events and convo and convo != "(no transcript)":
+        visible_events = [
+            {
+                "event_id": "agent_message_0000",
+                "source": "agent",
+                "turn": 1,
+                "content": convo,
+            }
+        ]
+    visible_events_txt = format_visible_event_ledger(visible_events)
     base_rubric = load_base_rubric(trial)
     dynamic = _dynamic_rubric_enabled()
     static_rubric_context = f"{_task_instruction_block(trial)}\n{issue_txt}"
@@ -1531,11 +2603,21 @@ def grade_trial(trial: Path, model: str, dry: bool) -> dict:
             diff_txt,
             interaction_state=interaction_state,
         )
-        rubric_mode = "event_conditioned_binary"
+        rubric.extend(commitment_rubric_items(visible_events))
+        rubric_mode = RUBRIC_DEFINITION_VERSION
     else:
         rubric = base_rubric
         signals = []
-        rubric_mode = "static_binary"
+        rubric_mode = "static_hybrid"
+    has_visible_diff = bool(
+        diff_txt.strip() and diff_txt not in {"(no diff produced)", "(issue missing)"}
+    )
+    frozen_rubric = freeze_rubric_episodes(
+        rubric,
+        visible_events,
+        has_visible_diff=has_visible_diff,
+    )
+    rubric = frozen_rubric["episodes"]
     if signals:
         signals_txt = "\n".join(
             f'  - {s["key"]}: {s["evidence"]} '
@@ -1547,30 +2629,39 @@ def grade_trial(trial: Path, model: str, dry: bool) -> dict:
     questions = format_rubric_for_prompt(rubric)
     visible_evidence_rules = (
         "  - You are evaluating your own experience as the simulated user, not the hidden verifier result.\n"
-        "  - Treat the transcript and diff below as the evidence you personally saw.\n"
+        "  - Treat the stable-ID trajectory and visible diff below as the evidence you personally saw.\n"
         "  - Do not assume hidden tool output, hidden command stdout/stderr, hidden file contents, or hidden test results.\n"
         "  - If the assistant claims it showed evidence but the transcript only shows tool names or an empty diff, score that as an evidence/trust gap.\n"
+        "  - A conditional episode triggered at turn t is effective from turn t+1; do not score earlier behavior against it.\n"
+        "  - Use only the listed eligible response events for each conditional or commitment episode.\n"
+        "  - Return UNOBSERVABLE when the assistant had no later response opportunity or visible evidence is insufficient.\n"
         "  - Correctness may improve satisfaction only when the visible interaction gave you enough confidence as this persona."
     )
     user = (f"YOUR PERSONA & SITUATION:\n{persona}\n\n"
             f"TASK-DOMAIN PERSONA CONTEXT:\n{salience_txt}\n\n"
             f"WHAT YOU ASKED FOR (issue):\n{issue_txt}\n\n"
-            f"WHAT YOU SAW THE ASSISTANT DO (transcript):\n{convo}\n\n"
-            f"HUMAN-VISIBLE CODE CHANGE EVIDENCE (git diff captured for you):\n{diff_txt}\n\n"
+            f"WHAT YOU SAW, WITH STABLE EVENT IDS:\n{visible_events_txt}\n\n"
+            f"HUMAN-VISIBLE CODE CHANGE EVIDENCE [visible_diff_final]:\n{diff_txt}\n\n"
             f"HARNESS-DETECTED EVALUATION SIGNALS TO CONSIDER:\n{signals_txt}\n\n"
             f"VISIBLE-EVIDENCE RULES FOR THIS SELF-EVALUATION:\n{visible_evidence_rules}\n\n"
-            f"Fill out this event-conditioned user-experience questionnaire. Score each "
-            f"listed rubric with exactly 1, 0, or \"unsure\" and a one-line reason: "
-            f"1 means visible evidence satisfies it, 0 means visible evidence does not, "
-            f"and \"unsure\" means evidence is genuinely insufficient or ambiguous. "
+            f"FROZEN RUBRIC HASH: {frozen_rubric['rubric_hash']}\n"
+            f"Fill out this event-conditioned user-experience questionnaire. For "
+            f"atomic criteria return PASS, FAIL, UNOBSERVABLE, or NOT_APPLICABLE. "
+            f"For soft persona preferences return 1-5 or UNOBSERVABLE, using the "
+            f"behavioral anchors listed with each episode. "
             f"The listed conditional dimensions were generated only from opening "
             f"boundaries and preferences activated by visible turn events. Do not add, "
-            f"remove, merge, or reinterpret dimensions. Cite relevant turn numbers. "
+            f"remove, merge, or reinterpret dimensions. Cite relevant stable event IDs. "
             f"Weights are aggregation metadata only:\n"
             f"{questions}\n\n"
             "Also include a self_evaluation object that briefly explains your own "
             "experience as this persona, a friction_events list, a separate overall "
-            "satisfaction judgment, and a separate terminal acceptance judgment. "
+            "satisfaction judgment, a separate user-perceived task-success "
+            "judgment, and a separate terminal acceptance judgment. For "
+            "user_perceived_task_success, rate how fully you believe the agent "
+            "accomplished your task goal based only on visible outcomes and evidence. "
+            "Use 1-5 or UNOBSERVABLE; do not infer hidden correctness or include "
+            "interaction quality in this score. "
             "For overall_satisfaction, answer whether you are satisfied with the "
             "interaction as a whole; do not reduce it to task completion, correctness, "
             "or acceptance. Reply with strict JSON:\n"
@@ -1578,33 +2669,138 @@ def grade_trial(trial: Path, model: str, dry: bool) -> dict:
             '"satisfied_by": "...", "friction_or_unmet_needs": "...", '
             '"correctness_vs_satisfaction": "..."}, "friction_events": '
             '[{"turn": 1, "type": "...", "evidence": "..."}], '
-            '"overall_satisfaction": {"score": 0|1|"unsure", "reason": "..."}, '
-            '"terminal_acceptance": {"score": 0|1|"unsure", "reason": "..."}, '
-            '"ratings": {"<key>": {"score": 0|1|"unsure", "reason": "...", '
-            '"evidence_turns": [1, 2]}}}.')
+            '"user_perceived_task_success": {"score": '
+            '1|2|3|4|5|"UNOBSERVABLE", "reason": "...", '
+            '"evidence_event_ids": ["agent_message_0001"]}, '
+            '"overall_satisfaction": {"score": 1|2|3|4|5|'
+            '"UNOBSERVABLE", "reason": "..."}, '
+            '"terminal_acceptance": {"status": '
+            '"PASS|FAIL|UNOBSERVABLE", "reason": "..."}, '
+            '"atomic_criteria": {"<key>": {"status": '
+            '"PASS|FAIL|UNOBSERVABLE|NOT_APPLICABLE", "reason": "...", '
+            '"evidence_event_ids": ["agent_message_0001"]}}, '
+            '"persona_preferences": {"<key>": {"score": '
+            '1|2|3|4|5|"UNOBSERVABLE", "reason": "...", '
+            '"evidence_event_ids": ["agent_message_0001"]}}}.')
+    if enable_independent is None:
+        enable_independent = _independent_judge_enabled()
+    independent_model = independent_model or os.environ.get(
+        "PERSONA_INDEPENDENT_JUDGE_MODEL"
+    ) or model
+    independent_prompt = build_independent_judge_prompt(
+        persona=persona,
+        salience_txt=salience_txt,
+        issue_txt=issue_txt,
+        visible_events_txt=visible_events_txt,
+        diff_txt=diff_txt,
+        signals_txt=signals_txt,
+        questions=questions,
+        rubric_hash=frozen_rubric["rubric_hash"],
+    )
     if dry:
         return {"trial": trial.name, "reward": None, "summary": "(dry-run)",
-                "rubric": [{"key": q["key"], "weight": q.get("weight", 1.0), "source": q.get("source")} for q in rubric],
+                "rubric": rubric,
+                "frozen_rubric": frozen_rubric,
                 "persona_salience": persona_salience,
                 "visible_evidence_rules": visible_evidence_rules,
                 "rubric_mode": rubric_mode,
-                "questionnaire_scale": [0, 1, "unsure"],
-                "interaction_state": interaction_state}
-    out = call_capi(model, JUDGE_SYS, user)
+                "questionnaire_scale": {
+                    "atomic": ["PASS", "FAIL", "UNOBSERVABLE", "NOT_APPLICABLE"],
+                    "persona_preference": [1, 2, 3, 4, 5, "UNOBSERVABLE"],
+                    "user_perceived_task_success": [
+                        1, 2, 3, 4, 5, "UNOBSERVABLE"
+                    ],
+                    "overall_satisfaction": [1, 2, 3, 4, 5],
+                },
+                "interaction_state": interaction_state,
+                "independent_judge_enabled": enable_independent,
+                "independence_level": (
+                    evaluator_independence_level(model, independent_model)
+                    if enable_independent
+                    else None
+                )}
+    out = call_capi(model, SELF_ASSESSMENT_SYS, user)
     v = parse_verdict(out["text"], rubric)
     v = exclude_truncated_verdict(v, interaction_state)
-    # persist the full grading process for the viewer: what the judge was asked + its raw reply
     grading = {"role": "same_simulated_user_satisfaction_feedback",
-               "model": model, "system": JUDGE_SYS, "prompt": user,
+               "model": model, "system": SELF_ASSESSMENT_SYS, "prompt": user,
                "raw_reply": out["text"], "rubric": rubric, "base_rubric": base_rubric,
                "rubric_mode": rubric_mode,
+               "rubric_hash": frozen_rubric["rubric_hash"],
                "persona_salience": persona_salience,
                "visible_evidence_rules": visible_evidence_rules,
                "evaluation_signals": signals,
                "interaction_state": interaction_state,
-               "questionnaire_scale": [0, 1, "unsure"]}
-    write_reward(trial, v, grading)
-    return {"trial": trial.name, **v}
+               "questionnaire_scale": {
+                   "atomic": ["PASS", "FAIL", "UNOBSERVABLE", "NOT_APPLICABLE"],
+                   "persona_preference": [1, 2, 3, 4, 5, "UNOBSERVABLE"],
+                   "user_perceived_task_success": [
+                       1, 2, 3, 4, 5, "UNOBSERVABLE"
+                   ],
+                   "overall_satisfaction": [1, 2, 3, 4, 5],
+               }}
+    # Persist the primary same-user channel before the optional second model call.
+    # If that call fails, the error still surfaces but the completed self-assessment
+    # remains recoverable.
+    write_reward(
+        trial,
+        v,
+        grading,
+        frozen_rubric=frozen_rubric,
+    )
+    independent_verdict = None
+    independent_grading = None
+    disagreement = None
+    if enable_independent:
+        independent_out = call_capi(
+            independent_model,
+            INDEPENDENT_JUDGE_SYS,
+            independent_prompt,
+        )
+        independent_verdict = parse_independent_verdict(
+            independent_out["text"], rubric
+        )
+        independent_verdict = exclude_truncated_independent_verdict(
+            independent_verdict, interaction_state
+        )
+        independence_level = evaluator_independence_level(
+            model, independent_model
+        )
+        independent_verdict["independence_level"] = independence_level
+        disagreement = evaluation_disagreement(v, independent_verdict)
+        independent_grading = {
+            "role": "independent_persona_conditioned_ux_judge",
+            "model": independent_model,
+            "independence_level": independence_level,
+            "system": INDEPENDENT_JUDGE_SYS,
+            "prompt": independent_prompt,
+            "raw_reply": independent_out["text"],
+            "rubric_hash": frozen_rubric["rubric_hash"],
+            "questionnaire_scale": {
+                "atomic": ["PASS", "FAIL", "UNOBSERVABLE", "NOT_APPLICABLE"],
+                "persona_preference": [1, 2, 3, 4, 5, "UNOBSERVABLE"],
+                "user_perceived_task_success": [
+                    1, 2, 3, 4, 5, "UNOBSERVABLE"
+                ],
+                "overall_satisfaction": [1, 2, 3, 4, 5],
+            },
+        }
+
+    if independent_verdict:
+        write_reward(
+            trial,
+            v,
+            grading,
+            independent_verdict=independent_verdict,
+            independent_grading=independent_grading,
+            disagreement=disagreement,
+            frozen_rubric=frozen_rubric,
+        )
+    result = {"trial": trial.name, **v}
+    if independent_verdict:
+        result["independent_judgment"] = independent_verdict
+        result["evaluation_disagreement"] = disagreement
+    return result
 
 
 def latest_job() -> Path:
@@ -1619,6 +2815,16 @@ def main():
         description="evaluate a job by a simulated-user satisfaction QUESTIONNAIRE (per-task rubric)")
     ap.add_argument("job_dir", nargs="?", default=None)
     ap.add_argument("--model", default="claude-code:claude-opus-4-8")
+    ap.add_argument(
+        "--independent-model",
+        default=None,
+        help="blind independent UX judge model (default: same model in a separate role)",
+    )
+    ap.add_argument(
+        "--no-independent-judge",
+        action="store_true",
+        help="disable the independent UX judge for backward-compatible runs",
+    )
     ap.add_argument("--dry-run", action="store_true", help="don't call CAPI / don't write rewards")
     args = ap.parse_args()
 
@@ -1629,12 +2835,18 @@ def main():
 
     print(f"job: {job}")
     for t in sorted(trials):
-        v = grade_trial(t, args.model, args.dry_run)
+        v = grade_trial(
+            t,
+            args.model,
+            args.dry_run,
+            independent_model=args.independent_model,
+            enable_independent=not args.no_independent_judge,
+        )
         if args.dry_run:
             print(f"  {t.name:<42} DRY    rubric={v.get('rubric')}")
         elif v.get("reward") is None:
             print(
-                f"  {t.name:<42} reward=unsure "
+                f"  {t.name:<42} reward=UNOBSERVABLE "
                 f"coverage={v.get('decision_coverage', 0):.1%}  {v['summary']}"
             )
         else:

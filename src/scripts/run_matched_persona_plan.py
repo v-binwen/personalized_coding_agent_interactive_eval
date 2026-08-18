@@ -62,6 +62,19 @@ def objective_metrics(job_dir: Path) -> dict:
     }
 
 
+def _task_success_score(
+    verifier: dict, key: str, legacy_keys: tuple[str, ...]
+) -> int | None:
+    score = verifier.get(key)
+    if isinstance(score, int) and 1 <= score <= 5:
+        return score
+    for legacy_key in legacy_keys:
+        legacy_score = verifier.get(legacy_key)
+        if legacy_score in (0, 1):
+            return 5 if legacy_score == 1 else 1
+    return None
+
+
 def interaction_metrics(job_dir: Path, run_returncode: int = 0) -> dict:
     defaults = {
         "trajectory_recorded": False,
@@ -74,11 +87,17 @@ def interaction_metrics(job_dir: Path, run_returncode: int = 0) -> dict:
             "infrastructure_failure" if run_returncode != 0 else None
         ),
         "trajectory_experience_score": None,
-        "perceived_task_completion_score": None,
+        "atomic_criteria_score_self": None,
+        "persona_preference_score_self": None,
+        "atomic_criteria_score_independent": None,
+        "persona_preference_score_independent": None,
+        "independent_predicted_satisfaction_score": None,
+        "independent_predicted_task_success_score": None,
+        "user_perceived_task_success_score": None,
         "overall_satisfaction_score": None,
         "terminal_acceptance_score": None,
         "diagnostic_trajectory_experience_score": None,
-        "diagnostic_perceived_task_completion_score": None,
+        "diagnostic_user_perceived_task_success_score": None,
         "diagnostic_overall_satisfaction_score": None,
         "diagnostic_terminal_acceptance_score": None,
     }
@@ -120,16 +139,44 @@ def interaction_metrics(job_dir: Path, run_returncode: int = 0) -> dict:
         "stop_reason": stop_reason,
         "stop_outcome": stop_outcome,
         "trajectory_experience_score": verifier.get("trajectory_experience_score"),
-        "perceived_task_completion_score": verifier.get(
-            "perceived_task_completion_score"
+        "atomic_criteria_score_self": verifier.get("atomic_criteria_score_self"),
+        "persona_preference_score_self": verifier.get(
+            "persona_preference_score_self"
+        ),
+        "atomic_criteria_score_independent": verifier.get(
+            "atomic_criteria_score_independent"
+        ),
+        "persona_preference_score_independent": verifier.get(
+            "persona_preference_score_independent"
+        ),
+        "independent_predicted_satisfaction_score": verifier.get(
+            "independent_predicted_satisfaction_score"
+        ),
+        "independent_predicted_task_success_score": _task_success_score(
+            verifier,
+            "independent_predicted_task_success_score",
+            ("independent_predicted_issue_resolution_score",),
+        ),
+        "user_perceived_task_success_score": _task_success_score(
+            verifier,
+            "user_perceived_task_success_score",
+            (
+                "user_perceived_issue_resolution_score",
+                "perceived_task_completion_score",
+            ),
         ),
         "overall_satisfaction_score": verifier.get("overall_satisfaction_score"),
         "terminal_acceptance_score": verifier.get("terminal_acceptance_score"),
         "diagnostic_trajectory_experience_score": verifier.get(
             "diagnostic_trajectory_experience_score"
         ),
-        "diagnostic_perceived_task_completion_score": verifier.get(
-            "diagnostic_perceived_task_completion_score"
+        "diagnostic_user_perceived_task_success_score": _task_success_score(
+            verifier,
+            "diagnostic_user_perceived_task_success_score",
+            (
+                "diagnostic_user_perceived_issue_resolution_score",
+                "diagnostic_perceived_task_completion_score",
+            ),
         ),
         "diagnostic_overall_satisfaction_score": diagnostic_satisfaction.get(
             "score"
@@ -161,34 +208,34 @@ def write_progress(out: Path, plan_path: Path, mode: str, total: int, rows: list
         for row in eligible_rows
         if isinstance(row.get("overall_satisfaction_score"), (int, float))
     ]
-    completion_pairs = [
+    task_success_scores = [
+        float(row["user_perceived_task_success_score"])
+        for row in eligible_rows
+        if isinstance(row.get("user_perceived_task_success_score"), int)
+        and 1 <= row["user_perceived_task_success_score"] <= 5
+    ]
+    task_success_pairs = [
         row
         for row in eligible_rows
         if row.get("objective_recorded")
-        and row.get("perceived_task_completion_score") in (0, 1)
+        and isinstance(row.get("user_perceived_task_success_score"), int)
+        and 1 <= row["user_perceived_task_success_score"] <= 5
     ]
-    completion_matrix = {
-        "perceived_complete_objective_pass": sum(
-            row["perceived_task_completion_score"] == 1
-            and bool(row.get("objective_success"))
-            for row in completion_pairs
-        ),
-        "perceived_complete_objective_fail": sum(
-            row["perceived_task_completion_score"] == 1
-            and not bool(row.get("objective_success"))
-            for row in completion_pairs
-        ),
-        "perceived_incomplete_objective_pass": sum(
-            row["perceived_task_completion_score"] == 0
-            and bool(row.get("objective_success"))
-            for row in completion_pairs
-        ),
-        "perceived_incomplete_objective_fail": sum(
-            row["perceived_task_completion_score"] == 0
-            and not bool(row.get("objective_success"))
-            for row in completion_pairs
-        ),
-    }
+    task_success_when_objective_pass = [
+        float(row["user_perceived_task_success_score"])
+        for row in task_success_pairs
+        if bool(row.get("objective_success"))
+    ]
+    task_success_when_objective_fail = [
+        float(row["user_perceived_task_success_score"])
+        for row in task_success_pairs
+        if not bool(row.get("objective_success"))
+    ]
+    normalized_task_success_gaps = [
+        (float(row["user_perceived_task_success_score"]) - 1.0) / 4.0
+        - float(bool(row.get("objective_success")))
+        for row in task_success_pairs
+    ]
     outcome_counts: dict[str, int] = {}
     for row in ordered:
         outcome = row.get("stop_outcome")
@@ -231,32 +278,53 @@ def write_progress(out: Path, plan_path: Path, mode: str, total: int, rows: list
             if acceptance_scores
             else None
         ),
-        "eligible_overall_satisfaction_rate": (
+        "eligible_overall_satisfaction_mean_1to5": (
             sum(overall_satisfaction_scores) / len(overall_satisfaction_scores)
             if overall_satisfaction_scores
             else None
         ),
-        "objective_perception_pair_count": len(completion_pairs),
-        "perceived_task_completion_rate": (
-            sum(
-                row["perceived_task_completion_score"]
-                for row in completion_pairs
-            )
-            / len(completion_pairs)
-            if completion_pairs
+        "eligible_overall_satisfaction_normalized": (
+            sum((score - 1.0) / 4.0 for score in overall_satisfaction_scores)
+            / len(overall_satisfaction_scores)
+            if overall_satisfaction_scores
             else None
         ),
-        "objective_perception_agreement_rate": (
-            sum(
-                bool(row["perceived_task_completion_score"])
-                == bool(row.get("objective_success"))
-                for row in completion_pairs
-            )
-            / len(completion_pairs)
-            if completion_pairs
+        "eligible_user_perceived_task_success_mean_1to5": (
+            sum(task_success_scores) / len(task_success_scores)
+            if task_success_scores
             else None
         ),
-        "objective_perception_matrix": completion_matrix,
+        "eligible_user_perceived_task_success_normalized": (
+            sum((score - 1.0) / 4.0 for score in task_success_scores)
+            / len(task_success_scores)
+            if task_success_scores
+            else None
+        ),
+        "objective_task_success_pair_count": len(task_success_pairs),
+        "task_success_mean_when_objective_pass": (
+            sum(task_success_when_objective_pass)
+            / len(task_success_when_objective_pass)
+            if task_success_when_objective_pass
+            else None
+        ),
+        "task_success_mean_when_objective_fail": (
+            sum(task_success_when_objective_fail)
+            / len(task_success_when_objective_fail)
+            if task_success_when_objective_fail
+            else None
+        ),
+        "objective_task_success_mean_signed_gap": (
+            sum(normalized_task_success_gaps)
+            / len(normalized_task_success_gaps)
+            if normalized_task_success_gaps
+            else None
+        ),
+        "objective_task_success_mean_absolute_gap": (
+            sum(abs(gap) for gap in normalized_task_success_gaps)
+            / len(normalized_task_success_gaps)
+            if normalized_task_success_gaps
+            else None
+        ),
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "runs": ordered,
     }
@@ -283,6 +351,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--user-model", default="claude-opus-4-8")
     ap.add_argument("--sut-model", default="gpt-5.6-luna")
     ap.add_argument("--eval-model", default="claude-code:claude-opus-4-8")
+    ap.add_argument(
+        "--independent-eval-model",
+        default=None,
+        help="blind independent persona-conditioned UX judge model",
+    )
     ap.add_argument("--max-turns", default="8")
     ap.add_argument("--max-grace-turns", default="2")
     ap.add_argument("--user-timeout-sec", default="360")
@@ -381,8 +454,19 @@ def main(argv: list[str] | None = None) -> int:
         if not args.direct:
             row["persona_id"] = persona_id
         if rc == 0 and not args.direct and not args.skip_eval:
+            eval_cmd = [
+                sys.executable,
+                "src/task-generator/_lib/eval.py",
+                str(job_dir),
+                "--model",
+                args.eval_model,
+            ]
+            if args.independent_eval_model:
+                eval_cmd.extend(
+                    ["--independent-model", args.independent_eval_model]
+                )
             rc_eval = run_cmd(
-                [sys.executable, "src/task-generator/_lib/eval.py", str(job_dir), "--model", args.eval_model],
+                eval_cmd,
                 env,
                 args.dry_run,
             )

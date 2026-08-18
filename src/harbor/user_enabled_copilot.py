@@ -97,7 +97,7 @@ Visible evidence protocol:
   full logs or secrets. If the user asks for evidence and you did not run
   verification, say that explicitly and explain why.
 """
-COMMAND_APPROVAL_PROTOCOL = "turn-level-pre-execution-v1"
+COMMAND_APPROVAL_PROTOCOL = "turn-level-pre-execution-v2"
 COMMAND_PROPOSAL_RULE = """\
 Command approval gate:
 - This is a proposal-only turn. Shell commands and file writes are blocked by
@@ -267,7 +267,10 @@ def _message_grants_command_approval(message: str) -> bool:
     return bool(
         re.search(
             r"\b(?:approved?|go ahead|proceed|you may|please run|run (?:that|those|the)|"
+            r"(?:run|execute|apply) (?:it|this|them)|"
             r"execute (?:that|those|the)|yes[, ]+(?:run|proceed|go ahead)|"
+            r"(?:that|this|the) (?:batch|command|inspection|plan) "
+            r"(?:is|looks) (?:fine|good|right)|"
             r"sounds good|that works|ok(?:ay)?(?:,|\.|$))\b",
             text,
             flags=re.I,

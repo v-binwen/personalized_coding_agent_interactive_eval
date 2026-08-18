@@ -37,7 +37,6 @@ from pathlib import Path
 # can show the question each dimension was graded on.
 DEFAULT_QUESTIONS = {
     "task_alignment": "Did the assistant meaningfully address the requested task and its explicit constraints?",
-    "perceived_task_completion": "At the end, did the user believe the assistant had completely finished the requested task?",
     "communication_fit": "Did the assistant communicate clearly at the appropriate level for this user?",
     "visible_confidence": "Did the visible evidence justify confidence in the claimed outcome?",
     "interaction_efficiency": "Was the collaboration efficient without avoidable back-and-forth?",
@@ -267,8 +266,11 @@ def render(rows: list[dict], out: Path) -> None:
         persona, task = split_case(r["case_txt"])
         q_rows = ""
         binary_questionnaire = r["questionnaire_scale"] == ["0", "1", "unsure"]
+        hybrid_questionnaire = isinstance(r["questionnaire_scale"], dict)
         for k, cell in (r["quest"] or {}).items():
             sc = cell.get("score") if isinstance(cell, dict) else cell
+            status = cell.get("status") if isinstance(cell, dict) else None
+            cell_scale = cell.get("scale") if isinstance(cell, dict) else None
             rs = cell.get("reason", "") if isinstance(cell, dict) else ""
             qtext = next(
                 (
@@ -280,7 +282,21 @@ def render(rows: list[dict], out: Path) -> None:
             )
             if not qtext:  # task shipped no rubric.json -> eval.py used the default questionnaire
                 qtext = DEFAULT_QUESTIONS.get(k, "")
-            if binary_questionnaire:
+            if hybrid_questionnaire and cell_scale == "atomic":
+                score_label = str(status or sc)
+                bar = 100 if score_label == "PASS" else 0
+                score_cell = (
+                    f'<b class="binary-score score-{esc(score_label)}">'
+                    f'{esc(score_label)}</b>'
+                    f'<div class="bar"><i style="width:{bar}%"></i></div>'
+                )
+            elif hybrid_questionnaire:
+                bar = int(((sc - 1) / 4) * 100) if isinstance(sc, (int, float)) else 0
+                score_cell = (
+                    f'<b>{esc(sc)}</b>/5'
+                    f'<div class="bar"><i style="width:{bar}%"></i></div>'
+                )
+            elif binary_questionnaire:
                 score_label = str(sc)
                 bar = 100 if sc in (1, "1") else 0
                 score_cell = (

@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
-"""satisfaction.py — the eval entry point in src/eval/.
+"""satisfaction.py — the persona-conditioned UX evaluation entry point.
 
-The project's evaluation standard is "is the user satisfied?": after the simulated user
-(the persona, selected independently from the task when trial/task/persona.* is present)
-has used the coding agent on a task, we ask that SAME persona — in character — to fill a
-short satisfaction questionnaire, and THAT is the score. There is no oracle, no "did the
-test pass"; the persona's satisfaction IS the reward.
+The grader preserves the existing post-hoc same-persona satisfaction questionnaire and
+also runs a blind third-person UX judge over the same frozen rubric episodes. Objective
+verification remains a separate channel.
 
 That grading logic already lives in src/task-generator/_lib/eval.py. This file is the thin
 src/eval/ entry that makes the pipeline actually *start* on its own:
@@ -60,7 +58,9 @@ def main() -> None:
     ap = argparse.ArgumentParser(
         description="grade a Harbor job by the simulated-user satisfaction questionnaire (src/eval entry)")
     ap.add_argument("job_dir", nargs="?", default=None, help="job dir under data/jobs (default: newest)")
-    ap.add_argument("--model", default="copilot:auto", help="judge model; use copilot:auto for Copilot CLI routing")
+    ap.add_argument("--model", default="copilot:auto", help="same-persona post-hoc evaluator model")
+    ap.add_argument("--independent-model", default=None, help="blind independent UX judge model")
+    ap.add_argument("--no-independent-judge", action="store_true")
     ap.add_argument("--dry-run", action="store_true", help="list trials + rubric; no CAPI, no reward writes")
     args = ap.parse_args()
 
@@ -76,11 +76,20 @@ def main() -> None:
     print(f"job: {job}")
     not_good = 0
     for t in sorted(trials):
-        v = ev.grade_trial(t, args.model, args.dry_run)
+        v = ev.grade_trial(
+            t,
+            args.model,
+            args.dry_run,
+            independent_model=args.independent_model,
+            enable_independent=not args.no_independent_judge,
+        )
         if v.get("reward") is None:
             print(f"  {t.name:<42} DRY    rubric={v.get('rubric')}")
         else:
-            print(f"  {t.name:<42} reward={v['reward']:<5} ({v.get('overall_1to5')}/5)  {v['summary']}")
+            print(
+                f"  {t.name:<42} reward={v['reward']:<5} "
+                f"(self={v.get('overall_satisfaction_score')}/5)  {v['summary']}"
+            )
             if v["reward"] < 0.6:
                 not_good += 1
 
