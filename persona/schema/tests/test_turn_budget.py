@@ -6,6 +6,7 @@ from pathlib import Path
 from src.harbor.user_enabled_copilot import (
     UserEnabledCopilot,
     _classify_stop_outcome,
+    _command_approval_reasons,
     _command_permission_flags,
     _message_grants_command_approval,
     _turn_budget_truncation,
@@ -129,6 +130,30 @@ def test_confirm_each_blocks_shell_and_writes_before_approval():
         approval_required=False,
         approved=False,
     ) == "--yolo"
+
+
+def test_restrictive_tool_permission_overrides_auto_run():
+    reasons = _command_approval_reasons(
+        {
+            "command_confirmation": {"value": "auto-run"},
+            "tool_permission": {"value": "restrictive"},
+        }
+    )
+
+    assert reasons == ("tool_permission=restrictive",)
+    assert _command_permission_flags(
+        approval_required=bool(reasons),
+        approved=False,
+    ) == "--allow-all-tools --deny-tool=shell --deny-tool=write"
+
+
+def test_permissive_auto_run_remains_autonomous():
+    assert _command_approval_reasons(
+        {
+            "command_confirmation": {"value": "auto-run"},
+            "tool_permission": {"value": "permissive"},
+        }
+    ) == ()
 
 
 def test_command_approval_requires_explicit_language():

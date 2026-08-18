@@ -129,6 +129,8 @@ Dialogue protocol:
 - Express persona preferences only when they are relevant to the current interaction stage. Stable preferences may remain latent until the agent's behavior makes them relevant.
 - Keep the message_type taxonomy stable and SWE-Together-style: no-op, question, redirect, new_requirement, or check_external. Persona preferences decide when a type is triggered and how the user words the message, not the type names.
 - Apply command_confirmation only when it appears in ACTIVE PREFERENCES THIS TURN. For confirm-each, redirect after visible tool use without consent and ask for the next commands to be proposed first.
+- Apply restrictive tool_permission as an ex-ante boundary. In proposal_only mode, inspect the proposed command batch and intended file changes, then either approve that scoped work explicitly or request a safer/narrower proposal.
+- Read-only inspection in proposal_only mode is allowed and is not itself a permission violation.
 - Apply testing_preference only when activated by verification or a completion claim.
 - Apply review, style, scope, dependency, documentation, and performance preferences only when their corresponding visible change event activated them.
 - Apply error tolerance and failure recovery only after visible failure evidence.
@@ -162,6 +164,8 @@ Each salience line is formatted as:
 Stable interaction policy is extracted separately from task salience. Each turn,
 deterministic rules activate only preferences supported by human-visible events:
 
+- a proposal-only pre-execution gate: restrictive tool permission and/or
+  `confirm-each`, before shell commands or file writes can occur;
 - visible tool activity: restrictive tool permission and `confirm-each`;
 - non-empty incremental diff: review granularity, style, and scope stability;
 - dependency/docs/performance evidence: the corresponding preference;
@@ -389,11 +393,15 @@ USER MESSAGE:
 
 ## Command-Approval Gate
 
-For personas whose `command_confirmation` value is `confirm-each`, the harness
-uses `turn-level-pre-execution-v1`:
+For personas whose `command_confirmation` is `confirm-each` **or** whose
+`tool_permission` is `restrictive`, the harness uses
+`turn-level-pre-execution-v1`. Restrictive permission takes precedence over
+`command_confirmation=auto-run`:
 
 - The first code-agent turn, and any later turn without explicit approval, runs
   with shell commands and file writes denied by Copilot CLI permissions.
+- The opening user message states that the first command batch and intended file
+  changes must be proposed before execution.
 - That proposal-only turn must request approval for its intended command batch
   and file changes.
 - Explicit approval or a direct request to run a command enables the next

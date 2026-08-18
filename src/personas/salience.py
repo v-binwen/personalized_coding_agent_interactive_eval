@@ -751,6 +751,7 @@ def activate_persona_preferences(
     elapsed_sec: float = 0.0,
     turn_duration_sec: float = 0.0,
     completion_attempt: bool = False,
+    command_gate_mode: str = "",
     max_items: int = 5,
 ) -> list[dict[str, Any]]:
     """Activate stable preferences from evidence visible in the current turn."""
@@ -803,6 +804,19 @@ def activate_persona_preferences(
         )
     )
 
+    if command_gate_mode == "proposal_only":
+        if policy.get("command_confirmation", {}).get("value") == "confirm-each":
+            add(
+                "command_confirmation",
+                "the pre-execution gate is waiting for explicit approval",
+                120,
+            )
+        if policy.get("tool_permission", {}).get("value") == "restrictive":
+            add(
+                "tool_permission",
+                "the restrictive pre-execution gate is waiting for scoped approval",
+                118,
+            )
     if activity_visible:
         if policy.get("command_confirmation", {}).get("value") == "confirm-each":
             add("command_confirmation", "tool activity became visible this turn", 110)
@@ -911,6 +925,15 @@ def opening_persona_guidance(
                 "for approval before running it."
             ),
         }
+    elif concrete.get("tool_permission") == "restrictive":
+        boundary = {
+            "key": "tool_permission",
+            "value": "restrictive",
+            "instruction": (
+                "Ask the agent to propose its first command batch and intended file "
+                "changes, then wait for approval before executing them."
+            ),
+        }
     elif (
         terminal.get("agent_mode_preference") == "plan-first"
         and not _contains_any(
@@ -931,26 +954,6 @@ def opening_persona_guidance(
             "value": "plan-first",
             "instruction": (
                 "Ask for a brief task-specific approach before implementation begins."
-            ),
-        }
-    elif concrete.get("tool_permission") == "restrictive" and _contains_any(
-        task_text,
-        (
-            "install",
-            "dependency",
-            "package",
-            "download",
-            "network",
-            "external",
-            "internet",
-        ),
-    ):
-        boundary = {
-            "key": "tool_permission",
-            "value": "restrictive",
-            "instruction": (
-                "Ask the agent to check before using tools beyond ordinary repository "
-                "inspection and editing."
             ),
         }
     elif (

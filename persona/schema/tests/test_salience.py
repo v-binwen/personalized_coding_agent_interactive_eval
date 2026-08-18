@@ -27,7 +27,7 @@ def test_opening_guidance_surfaces_only_highest_priority_boundary():
     rendered = format_opening_persona_guidance(guidance)
     assert "propose its first shell or test command" in rendered
     assert "brief task-specific approach" not in rendered
-    assert "tools beyond ordinary repository" not in rendered
+    assert "intended file changes" not in rendered
 
 
 def test_opening_guidance_keeps_review_and_evidence_preferences_latent():
@@ -138,7 +138,7 @@ def test_plan_first_is_not_repeated_when_task_already_requires_it():
     assert already_explicit["explicit_boundary"] is None
 
 
-def test_restrictive_tools_are_explicit_only_when_task_needs_extra_tools():
+def test_restrictive_tools_are_always_an_explicit_pre_execution_boundary():
     persona = _persona()
     concrete = persona["coding_specific"]["concrete"]
     terminal = persona["scenario_specific"]["terminal"]
@@ -152,10 +152,24 @@ def test_restrictive_tools_are_explicit_only_when_task_needs_extra_tools():
     )
 
     ordinary = opening_persona_guidance(persona, "Fix the parser bug.")
-    dependency = opening_persona_guidance(persona, "Install a package for parsing.")
 
-    assert ordinary["explicit_boundary"] is None
-    assert dependency["explicit_boundary"]["key"] == "tool_permission"
+    assert ordinary["explicit_boundary"]["key"] == "tool_permission"
+    assert "wait for approval" in ordinary["explicit_boundary"]["instruction"]
+
+
+def test_restrictive_permission_activates_while_pre_execution_gate_waits():
+    persona = _persona()
+    persona["coding_specific"]["concrete"]["tool_permission"] = "restrictive"
+    persona["scenario_specific"]["terminal"]["command_confirmation"] = "auto-run"
+
+    activated = activate_persona_preferences(
+        persona,
+        command_gate_mode="proposal_only",
+    )
+
+    item = next(entry for entry in activated if entry["key"] == "tool_permission")
+    assert item["priority"] == 118
+    assert "waiting for scoped approval" in item["reason"]
 
 
 def test_task_salience_excludes_stable_interaction_preferences_and_does_not_fill():

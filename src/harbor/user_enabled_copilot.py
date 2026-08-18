@@ -172,6 +172,11 @@ Dialogue protocol:
 - Apply command_confirmation only when it appears in ACTIVE PREFERENCES THIS TURN.
   For confirm-each, redirect after visible tool use without consent and ask for
   the next commands to be proposed first.
+- Apply restrictive tool_permission as an ex-ante boundary. In proposal_only
+  mode, inspect the proposed command batch and intended file changes, then either
+  approve that scoped work explicitly or request a safer/narrower proposal.
+- Read-only inspection in proposal_only mode is allowed and is not itself a
+  permission violation.
 - Apply testing_preference only when activated by verification or a completion claim.
 - Apply review, style, scope, dependency, documentation, and performance
   preferences only when their corresponding visible change event activated them.
@@ -274,6 +279,23 @@ def _command_permission_flags(*, approval_required: bool, approved: bool) -> str
     if approval_required and not approved:
         return "--allow-all-tools --deny-tool=shell --deny-tool=write"
     return "--yolo"
+
+
+def _command_approval_reasons(
+    interaction_policy: dict[str, dict[str, str]],
+) -> tuple[str, ...]:
+    reasons: list[str] = []
+    if (
+        (interaction_policy.get("command_confirmation") or {}).get("value")
+        == "confirm-each"
+    ):
+        reasons.append("command_confirmation=confirm-each")
+    if (
+        (interaction_policy.get("tool_permission") or {}).get("value")
+        == "restrictive"
+    ):
+        reasons.append("tool_permission=restrictive")
+    return tuple(reasons)
 
 
 def _classify_stop_outcome(
@@ -1371,13 +1393,14 @@ class UserEnabledCopilot(CopilotCli):
             truncation=truncation,
             user_rejected=user_rejected,
         )
-        command_approval_required = (
-            (self._interaction_policy.get("command_confirmation") or {}).get("value")
-            == "confirm-each"
+        command_approval_reasons = _command_approval_reasons(
+            self._interaction_policy
         )
+        command_approval_required = bool(command_approval_reasons)
         protocol_extra = {
             "command_approval_protocol": COMMAND_APPROVAL_PROTOCOL,
             "command_approval_required": command_approval_required,
+            "command_approval_reasons": list(command_approval_reasons),
             "command_approval_scope": (
                 "turn-level pre-execution shell/write gate; not per-tool mediation"
                 if command_approval_required
@@ -1532,10 +1555,10 @@ class UserEnabledCopilot(CopilotCli):
         step_id += 1
 
         consecutive_noops = 0
-        command_approval_required = (
-            (self._interaction_policy.get("command_confirmation") or {}).get("value")
-            == "confirm-each"
+        command_approval_reasons = _command_approval_reasons(
+            self._interaction_policy
         )
+        command_approval_required = bool(command_approval_reasons)
         execution_approved = not command_approval_required
         user_rejected = False
         next_prompt = (
@@ -1630,6 +1653,7 @@ class UserEnabledCopilot(CopilotCli):
                 elapsed_sec=elapsed_sec,
                 turn_duration_sec=turn_duration_sec,
                 completion_attempt=completion_attempt,
+                command_gate_mode=command_gate_mode,
             )
             activation_record = {
                 "protocol": PERSONA_ACTIVATION_PROTOCOL,
