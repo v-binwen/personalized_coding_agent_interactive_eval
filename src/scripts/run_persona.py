@@ -233,7 +233,7 @@ def snapshot_tasks(
             continue
         case_name = trial.name.split("__")[0]
         root = Path(task_dir)
-        src = root / case_name
+        src = root if (root / "task.toml").is_file() else root / case_name
         if not src.is_dir():
             # Harbor may truncate long trial names. Fall back to a unique prefix
             # match so task/persona artifacts are still available to the judge.
@@ -254,8 +254,11 @@ def snapshot_tasks(
         for f in ("instruction.md", "task.toml"):
             if (src / f).is_file():
                 shutil.copy(src / f, tdir / f)
-        if (src / "rubric.json").is_file():
-            shutil.copy(src / "rubric.json", tdir / "rubric.json")
+        rubric = src / "rubric.json"
+        if not rubric.is_file():
+            rubric = src / "environment" / "rubric.json"
+        if rubric.is_file():
+            shutil.copy(rubric, tdir / "rubric.json")
         if (src / "rubrics").is_dir():
             dst_rubrics = tdir / "rubrics"
             if dst_rubrics.exists():
@@ -362,7 +365,12 @@ def main() -> int:
     os.environ.setdefault("CC_ADK_ENV", ADK_ENV_DEFAULT)
 
     agent = os.environ.get("AGENT", "claude-code")
-    if agent in ("copilot-cli", "user-enabled-copilot", "swe-together-copilot"):
+    if agent in (
+        "copilot-cli",
+        "preinstalled-copilot",
+        "user-enabled-copilot",
+        "swe-together-copilot",
+    ):
         # GitHub Copilot CLI's own router worked in previous runs. By default, do
         # not pass --model; let it choose. Set MODEL explicitly to force one.
         if (
@@ -471,8 +479,14 @@ def main() -> int:
 
     if agent in ("oracle", "nop"):
         cmd += ["--agent", agent]
-    elif agent == "copilot-cli":
-        cmd += ["--agent", "copilot-cli"]
+    elif agent in ("copilot-cli", "preinstalled-copilot"):
+        if agent == "preinstalled-copilot":
+            cmd += [
+                "--agent-import-path",
+                "src.harbor.user_enabled_copilot:PreinstalledCopilot",
+            ]
+        else:
+            cmd += ["--agent", "copilot-cli"]
         if model_id and model_id != "auto":
             cmd += ["--model", model_id]
         if persona_rendered:
@@ -484,13 +498,14 @@ def main() -> int:
                 "--agent-env", f"COPILOT_GITHUB_TOKEN={token}",
                 "--agent-env", f"GITHUB_TOKEN={token}"]
     elif agent in ("user-enabled-copilot", "swe-together-copilot"):
-        cmd += ["--agent", "src.harbor.user_enabled_copilot:UserEnabledCopilot"]
+        cmd += ["--agent-import-path", "src.harbor.user_enabled_copilot:UserEnabledCopilot"]
         user_model = user_model_for_agent or "auto"
         cmd += ["--agent-kwarg", f"user_simulator_backend={user_backend_for_agent}",
                 "--agent-kwarg", f"user_model={user_model}",
                 "--agent-kwarg", f"code_model={sut_model}",
-                "--agent-kwarg", f"max_turns={os.environ.get('MAX_TURNS', '6')}",
-                "--agent-kwarg", f"max_consecutive_noops={os.environ.get('MAX_CONSECUTIVE_NOOPS', '1')}",
+        "--agent-kwarg", f"max_turns={os.environ.get('MAX_TURNS', '8')}",
+        "--agent-kwarg", f"max_grace_turns={os.environ.get('MAX_GRACE_TURNS', '2')}",
+        "--agent-kwarg", f"max_consecutive_noops={os.environ.get('MAX_CONSECUTIVE_NOOPS', '1')}",
                 "--agent-kwarg", f"user_timeout_sec={os.environ.get('USER_TIMEOUT_SEC', '180')}",
                 "--agent-kwarg", f"code_timeout_sec={os.environ.get('CODE_TIMEOUT_SEC', '600')}"]
         if os.environ.get("CODE_AGENT_REPO_ROOT"):

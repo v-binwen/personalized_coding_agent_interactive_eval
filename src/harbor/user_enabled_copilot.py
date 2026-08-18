@@ -11,8 +11,9 @@ loop is:
 4. Let the user simulator decide to continue, send a follow-up, or finish.
 
 Both the user simulator LLM call and the code agent use the GitHub Copilot CLI.
-Only the code-agent calls receive `--yolo`; simulator calls are prompt-only JSON
-decision calls and should not edit files, run shell commands, or claim to do so.
+Simulator calls are prompt-only JSON decisions. Code-agent execution turns are
+pre-authorized, while confirm-each personas first receive a shell/write-blocked
+proposal turn so commands cannot run before the simulated user approves them.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ import json
 import os
 import re
 import shlex
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -44,7 +46,15 @@ from harbor.models.trajectories import (
     Trajectory,
 )
 from harbor.models.trial.paths import EnvironmentPaths
-from src.personas.salience import extract_persona_salience, format_salience_for_prompt
+from src.personas.salience import (
+    activate_persona_preferences,
+    extract_interaction_policy,
+    extract_persona_salience,
+    format_active_preferences,
+    format_opening_persona_guidance,
+    format_salience_for_prompt,
+    opening_persona_guidance,
+)
 
 
 def _utc_now() -> str:
@@ -56,10 +66,12 @@ def _clip(text: object, limit: int) -> str:
     return s if len(s) <= limit else s[:limit] + "... [harness truncated]"
 
 
-AGENT_OUTPUT_OBSERVATION_LIMIT = 10000
-AGENT_ACTIVITY_OBSERVATION_LIMIT = 12000
-DIFF_OBSERVATION_LIMIT = 25000
-LATEST_OBSERVATION_LIMIT = 90000
+AGENT_OUTPUT_OBSERVATION_LIMIT = 3000
+AGENT_ACTIVITY_OBSERVATION_LIMIT = 6000
+USER_OBSERVATION_PROTOCOL = "swe-together-style-v1"
+PERSONA_ACTIVATION_PROTOCOL = "event-conditioned-v1"
+COPILOT_CLI_VERSION = "1.0.80"
+CLAUDE_CODE_VERSION = "2.1.232"
 SIMULATOR_MESSAGE_TYPES = {
     "no-op",
     "question",
@@ -84,6 +96,21 @@ Visible evidence protocol:
 - Otherwise, summarize verification at the level the user asked for; do not dump
   full logs or secrets. If the user asks for evidence and you did not run
   verification, say that explicitly and explain why.
+"""
+COMMAND_APPROVAL_PROTOCOL = "turn-level-pre-execution-v1"
+COMMAND_PROPOSAL_RULE = """\
+Command approval gate:
+- This is a proposal-only turn. Shell commands and file writes are blocked by
+  the harness.
+- Inspect only through available read-only tools.
+- Propose the exact command batch and intended file changes you want approved.
+- Do not claim that commands ran or files changed.
+"""
+COMMAND_EXECUTION_RULE = """\
+Command approval gate:
+- The simulated user approved this execution turn.
+- Run only the command batch or direct command request they approved.
+- Before any materially different command batch, stop and request approval.
 """
 
 
@@ -110,31 +137,161 @@ def _json_object_from_text(text: str) -> dict[str, Any] | None:
 _PERSONA_APPLICATION_RULES = """\
 How to apply the persona:
 - Treat the persona as the user's stable preferences, not decoration.
-- If TASK-SALIENT PERSONA TRAITS are provided, prioritize those traits as the
-  active lens for this task while still respecting the full persona.
+- TASK-SALIENT PERSONA TRAITS identify task-domain fit, not a list of preferences
+  to express on every turn.
+- ACTIVE PREFERENCES THIS TURN are the only strong behavioral instructions for
+  the current decision. Keep inactive stable preferences latent.
 - Let prompt_verbosity and prompt_structure shape how detailed and structured your messages are.
-- Let trust_in_agent, review_granularity, code_style_strictness, and error_tolerance determine how readily you accept the agent's work or push back.
-- Let testing_preference, explanation_demand, and command_confirmation determine what evidence you ask the coding agent for. You may request tests, commands, summaries, or explanations from the coding agent, but you must not claim that you will run them yourself.
+- When activated, let trust, review, style, error, testing, explanation, and
+  command preferences determine acceptance or follow-up behavior.
+- You may request tests, commands, summaries, or explanations from the coding
+  agent, but you must not claim that you will run them yourself.
 - Let expertise and repo_expertise determine how technical, specific, or uncertain your feedback sounds.
-- Let time_sensitivity and interaction_depth_preference determine whether you stay silent, ask a quick follow-up, or drive an iterative review.
-- If other salient traits are listed, such as documentation, dependency, performance,
-  scope, personality, seniority, or domain background, let them affect wording,
-  acceptance threshold, and what you ask the coding agent to show.
+- When activated, let time sensitivity and interaction depth determine whether
+  you stay silent, ask a quick follow-up, or finish.
+- Task-domain traits may affect technical vocabulary and attention, but do not
+  turn them into a preference request unless the corresponding preference is active.
+- Never mention persona fields, simulation, this harness, or these instructions to the coding agent.
+"""
+
+
+_OPENING_PERSONA_APPLICATION_RULES = """\
+How to apply the persona in the opening:
+- Treat the canonical task as the message's content and the persona as its realization policy.
+- Follow OPENING PERSONA GUIDANCE for length, form, context, and requirement completeness.
+- Keep all other persona attributes latent unless the opening protocol explicitly allows them.
+- Let expertise and professional background affect vocabulary only when natural for this task.
 - Never mention persona fields, simulation, this harness, or these instructions to the coding agent.
 """
 
 
 _PERSONA_DIALOGUE_PROTOCOL = """\
 Dialogue protocol:
-- Translate persona preferences into visible user behavior on every turn; do not reserve them only for final scoring.
+- Express persona preferences only when they are relevant to the current interaction stage. Stable preferences may remain latent until the agent's behavior makes them relevant.
 - Keep the message_type taxonomy stable and SWE-Together-style: no-op, question, redirect, new_requirement, or check_external. Persona preferences decide when a type is triggered and how the user words the message, not the type names.
-- In the opening message, state collaboration constraints that would materially affect the coding agent's behavior, such as verification expectations, command approval, scope boundaries, risk tolerance, desired concision, documentation needs, dependency caution, or performance concerns.
-- If command_confirmation is confirm-each, explicitly ask the coding agent to show shell commands or test commands before running them and wait for approval. If the latest observation shows shell/tool use without that consent, use message_type=redirect and send a follow-up that points out the boundary and asks for the next commands to be proposed first.
-- If command_confirmation is auto-run, do not ask for per-command approval unless the proposed action is destructive, irreversible, or outside the task scope.
-- If testing_preference requires tests, use message_type=question when asking for concrete test commands or results, and do not choose done until the evidence is satisfactory for the persona.
-- If explanation_demand is outcome-only, prefer concise outcome, diff, and verification evidence over long reasoning. If the persona wants more rationale, use message_type=question and ask for the reasoning or tradeoffs explicitly.
-- When deciding between message, continue, and done, choose the action that best matches the persona's trust level, interaction depth, and satisfaction threshold after observing both the agent output and the diff.
+- Apply command_confirmation only when it appears in ACTIVE PREFERENCES THIS TURN.
+  For confirm-each, redirect after visible tool use without consent and ask for
+  the next commands to be proposed first.
+- Apply testing_preference only when activated by verification or a completion claim.
+- Apply review, style, scope, dependency, documentation, and performance
+  preferences only when their corresponding visible change event activated them.
+- Apply error tolerance and failure recovery only after visible failure evidence.
+- When deciding between message, continue, and done, use activated trust and
+  interaction depth after observing both agent output and diff; do not surface
+  inactive preferences merely because they exist in the full persona.
 """
+
+
+_OPENING_DIALOGUE_PROTOCOL = """\
+Opening-message protocol:
+- Lead with the concrete repository problem or requested outcome. Preserve the canonical task's technical meaning and explicit constraints.
+- Realize prompt verbosity, structure, context provision, and specification completeness through the message's form; never name those attributes.
+- State at most the single process boundary supplied in OPENING PERSONA GUIDANCE. If none is supplied, do not add a generic process rule.
+- Keep testing, diff review, explanation, documentation, style, performance, trust, and acceptance preferences latent until the corresponding interaction stage, unless the canonical task itself explicitly requires one.
+- Do not add generic boilerplate about commits, branches, working-tree state, tests, diffs, scope, or documentation.
+- Do not introduce the user's biography or professional profile unless it provides task-relevant context a real user would naturally mention.
+- Use a natural task-appropriate framing such as a direct request, observed symptom, brief context, or focused question. Do not force every opening into the same frame.
+- Do not turn the full persona or task-salience list into a checklist.
+"""
+
+
+def _preinstalled_copilot_install_command() -> str:
+    expected = shlex.quote(COPILOT_CLI_VERSION)
+    return (
+        "set -euo pipefail; "
+        'export PATH="$HOME/.local/bin:$PATH"; '
+        'export COPILOT_AUTO_UPDATE="false"; '
+        'current="$(copilot --version 2>/dev/null || true)"; '
+        f'if [[ "$current" != *{expected}* ]]; then '
+        "curl -fsSL https://gh.io/copilot-install "
+        f"| VERSION={expected} bash; "
+        "fi; "
+        "copilot --version"
+    )
+
+
+class PreinstalledCopilot(CopilotCli):
+    """Direct Copilot agent that reuses the CLI baked into the task image."""
+
+    SUPPORTS_ATIF: bool = True
+
+    @staticmethod
+    @override
+    def name() -> str:
+        return "preinstalled-copilot"
+
+    @override
+    async def install(self, environment: BaseEnvironment) -> None:
+        command = f"bash -lc {shlex.quote(_preinstalled_copilot_install_command())}"
+        await self.exec_as_agent(environment, command=command)
+
+
+def _turn_budget_truncation(
+    *,
+    turn: int,
+    hard_max_turns: int,
+    action: str,
+    message_type: str,
+    message: str,
+    reason: str,
+) -> dict[str, Any] | None:
+    if action == "done" or turn < hard_max_turns:
+        return None
+    return {
+        "reason": "turn_budget_exhausted",
+        "turn": turn,
+        "pending_action": action,
+        "pending_message_type": message_type,
+        "pending_message": message,
+        "pending_reason": reason,
+    }
+
+
+def _message_grants_command_approval(message: str) -> bool:
+    text = str(message or "").strip()
+    if not text:
+        return False
+    denied = (
+        r"\b(?:do not|don't|dont|never)\s+(?:(?:\w+)\s+){0,3}"
+        r"(?:proceed|go ahead|run|execute|apply|change|edit)\b",
+        r"\b(?:not approved|approval (?:is )?not granted|hold off|wait before|"
+        r"stop before)\b",
+    )
+    if any(re.search(pattern, text, flags=re.I) for pattern in denied):
+        return False
+    return bool(
+        re.search(
+            r"\b(?:approved?|go ahead|proceed|you may|please run|run (?:that|those|the)|"
+            r"execute (?:that|those|the)|yes[, ]+(?:run|proceed|go ahead)|"
+            r"sounds good|that works|ok(?:ay)?(?:,|\.|$))\b",
+            text,
+            flags=re.I,
+        )
+    )
+
+
+def _command_permission_flags(*, approval_required: bool, approved: bool) -> str:
+    if approval_required and not approved:
+        return "--allow-all-tools --deny-tool=shell --deny-tool=write"
+    return "--yolo"
+
+
+def _classify_stop_outcome(
+    stop_reason: str,
+    *,
+    truncation: dict[str, Any] | None = None,
+    user_rejected: bool = False,
+) -> str:
+    reason = str(stop_reason or "").lower()
+    if truncation is not None or reason.startswith("hard_max_turns_pending_"):
+        return "hard_cap_pending_followup"
+    if "timeout" in reason:
+        return "timeout"
+    if "infrastructure" in reason or "setup_failed" in reason:
+        return "infrastructure_failure"
+    if reason.startswith("simulated_user_done_"):
+        return "user_rejected" if user_rejected else "user_accepted"
+    return "normal_completion"
 
 
 class UserEnabledCopilot(CopilotCli):
@@ -152,7 +309,8 @@ class UserEnabledCopilot(CopilotCli):
         user_model_retries: int | str = 3,
         strict_user_model: bool | str = True,
         code_model: str | None = "auto",
-        max_turns: int | str = 6,
+        max_turns: int | str = 8,
+        max_grace_turns: int | str = 2,
         max_consecutive_noops: int | str = 1,
         user_timeout_sec: int | str = 180,
         code_timeout_sec: int | str = 600,
@@ -182,6 +340,11 @@ class UserEnabledCopilot(CopilotCli):
         self.strict_user_model = str(strict_user_model).lower() not in {"0", "false", "no", "off"}
         self.code_model = code_model or self.model_name or "auto"
         self.max_turns = int(max_turns)
+        self.max_grace_turns = int(max_grace_turns)
+        if self.max_turns <= 0:
+            raise ValueError("max_turns must be positive")
+        if self.max_grace_turns < 0:
+            raise ValueError("max_grace_turns must be non-negative")
         self.max_consecutive_noops = int(max_consecutive_noops)
         self.user_timeout_sec = int(user_timeout_sec)
         self.code_timeout_sec = int(code_timeout_sec)
@@ -193,7 +356,12 @@ class UserEnabledCopilot(CopilotCli):
         self._user_chosen_models: list[str] = []
         self._code_chosen_models: list[str] = []
         self._copilot_model_calls: list[dict[str, Any]] = []
+        self._persona: dict[str, Any] = {}
         self._persona_salience: list[dict[str, Any]] = []
+        self._interaction_policy: dict[str, dict[str, str]] = {}
+        self._active_preference_history: list[dict[str, Any]] = []
+        self._opening_persona_guidance: dict[str, Any] = {}
+        self._command_approval_history: list[dict[str, Any]] = []
         self._simulator_message_type_counts: dict[str, int] = {
             message_type: 0 for message_type in sorted(SIMULATOR_MESSAGE_TYPES)
         }
@@ -235,6 +403,11 @@ class UserEnabledCopilot(CopilotCli):
         env.setdefault("COPILOT_AUTO_UPDATE", "false")
         return env
 
+    @override
+    async def install(self, environment: BaseEnvironment) -> None:
+        command = _preinstalled_copilot_install_command()
+        await self.exec_as_agent(environment, command=self._bash_command(command))
+
     def _claude_code_env(self) -> dict[str, str]:
         token = (
             self._get_env("ANTHROPIC_AUTH_TOKEN")
@@ -255,6 +428,7 @@ class UserEnabledCopilot(CopilotCli):
             or "https://api.githubcopilot.com"
         )
         env["ANTHROPIC_BASE_URL"] = base_url
+        env["DISABLE_AUTOUPDATER"] = "1"
         return env
 
     def _host_write(self, name: str, text: str) -> None:
@@ -545,6 +719,89 @@ class UserEnabledCopilot(CopilotCli):
         )
         return result.stdout or ""
 
+    async def _git_snapshot(
+        self,
+        environment: BaseEnvironment,
+        repo_root: str,
+        label: str,
+    ) -> str:
+        """Capture working-tree state in an internal ref without changing HEAD."""
+        quoted_root = shlex.quote(repo_root)
+        safe_label = re.sub(r"[^a-zA-Z0-9._-]", "-", label)
+        ref = f"refs/harbor-user-sim/{self._code_session_id}/{safe_label}"
+        index_path = f"/tmp/harbor-user-sim-{self._code_session_id}-{safe_label}.index"
+        result = await environment.exec(
+            command=self._bash_command(
+                "set -e; "
+                f"cd {quoted_root}; "
+                f"idx={shlex.quote(index_path)}; "
+                'trap \'rm -f "$idx"\' EXIT; '
+                'rm -f "$idx"; '
+                f"git config --global --add safe.directory {quoted_root} 2>/dev/null || true; "
+                'GIT_INDEX_FILE="$idx" git read-tree HEAD; '
+                'GIT_INDEX_FILE="$idx" git add -u -- .; '
+                "git ls-files --others --exclude-standard -z | "
+                'while IFS= read -r -d "" f; do '
+                'case "$f" in '
+                '*__pycache__*|*.pyc|.pytest_cache/*|.venv/*|venv/*|node_modules/*) continue ;; '
+                "esac; "
+                'GIT_INDEX_FILE="$idx" git add -- "$f"; '
+                "done; "
+                'tree=$(GIT_INDEX_FILE="$idx" git write-tree); '
+                'commit=$(printf "%s\\n" "harbor user-sim snapshot" | '
+                "GIT_AUTHOR_NAME=harbor GIT_AUTHOR_EMAIL=harbor@local "
+                "GIT_COMMITTER_NAME=harbor GIT_COMMITTER_EMAIL=harbor@local "
+                'git commit-tree "$tree" -p HEAD); '
+                f"git update-ref {shlex.quote(ref)} \"$commit\"; "
+                f"printf '%s\\n' {shlex.quote(ref)}"
+            ),
+            cwd=repo_root,
+        )
+        snapshot = (result.stdout or "").strip().splitlines()
+        if result.return_code != 0 or not snapshot:
+            self._append_event(
+                "git_snapshot_failed",
+                label=label,
+                return_code=result.return_code,
+                stderr=_clip(result.stderr, 1000),
+            )
+            return ""
+        self._append_event("git_snapshot", label=label, ref=snapshot[-1])
+        return snapshot[-1]
+
+    async def _incremental_git_diff(
+        self,
+        environment: BaseEnvironment,
+        repo_root: str,
+        previous_snapshot: str,
+        current_snapshot: str,
+    ) -> tuple[str, str]:
+        """Return the current-turn diff and its evidence source."""
+        if previous_snapshot and current_snapshot:
+            quoted_root = shlex.quote(repo_root)
+            result = await environment.exec(
+                command=self._bash_command(
+                    f"cd {quoted_root} || exit 1; "
+                    f"git diff --no-color {shlex.quote(previous_snapshot)} "
+                    f"{shlex.quote(current_snapshot)} -- ."
+                ),
+                cwd=repo_root,
+            )
+            if result.return_code == 0:
+                return result.stdout or "", "incremental_snapshot"
+            self._append_event(
+                "incremental_git_diff_failed",
+                return_code=result.return_code,
+                stderr=_clip(result.stderr, 1000),
+            )
+
+        diff = await self._git_diff(environment, repo_root)
+        self._append_event(
+            "git_diff_fallback",
+            reason="missing or invalid git snapshot",
+        )
+        return diff, "cumulative_fallback"
+
     async def _task_context_for_code_agent(
         self,
         environment: BaseEnvironment,
@@ -577,6 +834,49 @@ class UserEnabledCopilot(CopilotCli):
         text = re.sub(r"You (will|should).*?yourself.*?\n", "", text, flags=re.I | re.S)
         return text.strip() or instruction
 
+    async def _task_context_for_salience(
+        self,
+        environment: BaseEnvironment,
+        task_context: str,
+        repo_root: str,
+    ) -> str:
+        """Augment canonical task text with persona-independent repository signals."""
+        result = await environment.exec(
+            command=self._bash_command("git ls-files"),
+            cwd=repo_root,
+        )
+        language_by_suffix = {
+            ".py": "python",
+            ".pyi": "python",
+            ".ts": "typescript",
+            ".tsx": "typescript",
+            ".js": "javascript",
+            ".jsx": "javascript",
+            ".java": "java",
+            ".cpp": "cpp",
+            ".cc": "cpp",
+            ".cxx": "cpp",
+            ".hpp": "cpp",
+            ".go": "go",
+            ".rs": "rust",
+        }
+        counts: dict[str, int] = {}
+        if result.return_code == 0:
+            for raw_path in (result.stdout or "").splitlines():
+                language = language_by_suffix.get(Path(raw_path.strip()).suffix.lower())
+                if language:
+                    counts[language] = counts.get(language, 0) + 1
+        languages = [
+            language
+            for language, _count in sorted(
+                counts.items(),
+                key=lambda item: (-item[1], item[0]),
+            )[:2]
+        ]
+        if not languages:
+            return task_context
+        return f"{task_context}\nRepository language signals: {', '.join(languages)}"
+
     async def _simulator_context_with_salience(
         self,
         environment: BaseEnvironment,
@@ -605,37 +905,52 @@ class UserEnabledCopilot(CopilotCli):
         if not isinstance(persona, dict):
             return simulator_context
 
-        salience = extract_persona_salience(
-            persona,
-            f"{task_context}\n\n{simulator_context}",
-            max_items=6,
-        )
+        salience = extract_persona_salience(persona, task_context, max_items=3)
+        self._persona = persona
         self._persona_salience = salience
-        if salience:
-            self._host_write("persona-salience.json", json.dumps(salience, indent=2, ensure_ascii=False))
-            self._host_write("persona-salience.txt", format_salience_for_prompt(salience))
-            self._append_event("persona_salience", items=salience)
+        self._interaction_policy = extract_interaction_policy(persona)
+        self._opening_persona_guidance = opening_persona_guidance(persona, task_context)
+        self._host_write("persona-full.json", json.dumps(persona, indent=2, ensure_ascii=False))
+        self._host_write(
+            "persona-interaction-policy.json",
+            json.dumps(self._interaction_policy, indent=2, ensure_ascii=False),
+        )
+        self._host_write(
+            "persona-salience.json",
+            json.dumps(salience, indent=2, ensure_ascii=False),
+        )
+        self._host_write("persona-salience.txt", format_salience_for_prompt(salience))
+        self._append_event("persona_salience", items=salience)
+        self._host_write(
+            "opening-persona-guidance.json",
+            json.dumps(self._opening_persona_guidance, indent=2, ensure_ascii=False),
+        )
+        self._append_event(
+            "opening_persona_guidance",
+            guidance=self._opening_persona_guidance,
+        )
         return (
             f"{simulator_context}\n\n"
             "TASK-SALIENT PERSONA TRAITS FOR THIS CASE:\n"
             f"{format_salience_for_prompt(salience)}\n\n"
-            "Use these as the strongest behavior signals for this specific task. "
-            "They do not replace the full persona; they identify which parts of "
-            "the persona should be most visible in this interaction."
+            "Use these as task/domain context. They do not imply that every listed "
+            "trait should be expressed in every message; turn-level interaction "
+            "preferences are activated separately."
         )
 
     def _sim_opening_prompt(self, simulator_context: str) -> str:
         return (
             "You are the simulated software user described below. You are about to "
             "send the first message to a coding agent under evaluation.\n\n"
-            f"{_PERSONA_APPLICATION_RULES}\n"
-            f"{_PERSONA_DIALOGUE_PROTOCOL}\n"
+            f"{_OPENING_PERSONA_APPLICATION_RULES}\n"
+            f"{_OPENING_DIALOGUE_PROTOCOL}\n"
             "Important harness rule: the coding agent under test is already GitHub "
             "Copilot CLI. Do not ask it to invoke Copilot CLI, install Copilot, or run "
             "another AI agent. Send a normal user request in your persona's style.\n"
-            "You cannot run tests or shell commands yourself in this evaluation. If "
-            "you want verification, ask the coding agent to run or explain the "
-            "appropriate checks; do not say that you will run them locally.\n\n"
+            "You cannot run tests or shell commands yourself in this evaluation. "
+            "Do not claim that you will run them locally.\n\n"
+            "OPENING PERSONA GUIDANCE:\n"
+            f"{format_opening_persona_guidance(self._opening_persona_guidance)}\n\n"
             f"PERSONA AND TASK CONTEXT:\n{simulator_context}\n\n"
             "Return STRICT JSON only:\n"
             "{\"message\": \"the exact first user message to send\"}"
@@ -645,7 +960,15 @@ class UserEnabledCopilot(CopilotCli):
         self,
         simulator_context: str,
         transcript: list[dict[str, str]],
-        latest_observation: str,
+        *,
+        agent_output: str,
+        agent_activity: str,
+        code_changes_diff: str,
+        elapsed_sec: float,
+        turn_duration_sec: float,
+        is_completion_attempt: bool,
+        active_preferences: list[dict[str, Any]],
+        command_gate_mode: str,
     ) -> str:
         compact_transcript = "\n".join(
             f"{m['role'].upper()}: {_clip(m['content'], 1200)}" for m in transcript[-12:]
@@ -661,8 +984,9 @@ class UserEnabledCopilot(CopilotCli):
             "will personally run tests, inspect files, or apply code changes. If you "
             "need more evidence, ask the coding agent for it.\n\n"
             "The latest observation is intentionally limited to human-visible "
-            "information: agent-facing messages, high-level tool names, and current "
-            "git diff. It excludes raw tool arguments, command output, and hidden "
+            "information: agent-facing messages, high-level tool names, and the "
+            "current turn's incremental git diff. It excludes raw tool arguments, "
+            "command output, and hidden "
             "tool results; do not act as if you saw those hidden details.\n\n"
             "Available actions:\n"
             "- message: send a user follow-up, question, correction, verification request, or approval note.\n"
@@ -677,10 +1001,27 @@ class UserEnabledCopilot(CopilotCli):
             "Use message_type=no-op for action=continue. For action=message, choose "
             "one of question, redirect, new_requirement, or check_external. Persona "
             "preferences should influence the trigger and wording, not invent new "
-            "message_type labels.\n\n"
+            "message_type labels. An approval that tells the agent to proceed is "
+            "action=message with message_type=redirect, never no-op.\n\n"
+            "ACTIVE PREFERENCES THIS TURN:\n"
+            f"{format_active_preferences(active_preferences)}\n\n"
             f"PERSONA AND TASK CONTEXT:\n{simulator_context}\n\n"
             f"CONVERSATION SO FAR:\n{compact_transcript}\n\n"
-            f"LATEST OBSERVATION:\n{_clip(latest_observation, 8000)}\n\n"
+            "TURN STATUS:\n"
+            f"- Elapsed: {elapsed_sec:.1f} seconds\n"
+            f"- This coding-agent turn: {turn_duration_sec:.1f} seconds\n"
+            f"- Agent is signaling completion: {'yes' if is_completion_attempt else 'no'}\n"
+            f"- Command gate: {command_gate_mode}\n"
+            "- In proposal_only mode, read-only inspection may be visible, but shell "
+            "commands and file writes were blocked by the harness. Do not count that "
+            "read-only activity as a command-consent violation.\n\n"
+            "AGENT ACTIVITY THIS TURN "
+            "(tool names only; arguments and results are hidden):\n"
+            f"{_clip(agent_activity or '(none)', AGENT_ACTIVITY_OBSERVATION_LIMIT)}\n\n"
+            "AGENT OUTPUT:\n"
+            f"{_clip(agent_output or '(no final agent message)', AGENT_OUTPUT_OBSERVATION_LIMIT)}\n\n"
+            "CODE CHANGES THIS TURN:\n"
+            f"```diff\n{code_changes_diff or '(no code changes this turn)'}\n```\n\n"
             "Return STRICT JSON only:\n"
             "{\"action\": \"message|continue|done\", "
             "\"message_type\": \"no-op|question|redirect|new_requirement|check_external\", "
@@ -695,6 +1036,7 @@ class UserEnabledCopilot(CopilotCli):
         turn: int,
         label: str,
     ) -> tuple[str, dict[str, Any] | None, str]:
+        self._host_write(f"user-simulator-{label}-{turn:02d}-prompt.txt", prompt)
         if self.user_simulator_backend == "claude-code":
             return await self._run_claude_code_simulator_json(environment, prompt, turn, label)
         return await self._run_copilot_simulator_json(environment, prompt, turn, label)
@@ -801,7 +1143,7 @@ class UserEnabledCopilot(CopilotCli):
         inner = (
             'export PATH="$HOME/.local/bin:$PATH"; '
             "if ! command -v claude >/dev/null 2>&1; then "
-            "curl -fsSL https://downloads.claude.ai/claude-code-releases/bootstrap.sh | bash -s -- >/dev/null; "
+            f"curl -fsSL https://claude.ai/install.sh | bash -s {CLAUDE_CODE_VERSION} >/dev/null; "
             "fi; "
             'export PATH="$HOME/.local/bin:$PATH"; '
             f"timeout --kill-after=10s {self.user_timeout_sec}s claude "
@@ -850,6 +1192,9 @@ class UserEnabledCopilot(CopilotCli):
         prompt: str,
         turn: int,
         repo_root: str,
+        *,
+        approval_required: bool = False,
+        approved: bool = True,
     ) -> tuple[str, str, str, str]:
         path = EnvironmentPaths.agent_dir / f"code-agent-turn-{turn:02d}.jsonl"
         session_flag = (
@@ -857,13 +1202,35 @@ class UserEnabledCopilot(CopilotCli):
             if turn == 1
             else f"--resume={shlex.quote(self._code_session_id)}"
         )
+        permission_flags = _command_permission_flags(
+            approval_required=approval_required,
+            approved=approved,
+        )
+        gate_mode = (
+            "proposal_only"
+            if approval_required and not approved
+            else ("approved_execution" if approval_required else "autonomous_execution")
+        )
+        self._command_approval_history.append(
+            {
+                "turn": turn,
+                "required": approval_required,
+                "approved": approved if approval_required else None,
+                "mode": gate_mode,
+                "enforcement_scope": (
+                    "shell_and_write_blocked_before_turn_approval"
+                    if approval_required
+                    else "not_applicable"
+                ),
+            }
+        )
         inner = (
             'export PATH="$HOME/.local/bin:$PATH"; '
             f"timeout --kill-after=10s {self.code_timeout_sec}s copilot "
             f"{session_flag} "
             f"--prompt={shlex.quote(prompt)} "
             f"{self._model_flag(self.code_model)} "
-            "--yolo "
+            f"{permission_flags} "
             "--output-format=json "
             "--no-custom-instructions "
             "--no-ask-user "
@@ -899,6 +1266,7 @@ class UserEnabledCopilot(CopilotCli):
             session_id=self._code_session_id,
             output=content,
             agent_activity=activity,
+            command_gate_mode=gate_mode,
         )
         return content, activity, stdout, chosen_model
 
@@ -929,6 +1297,8 @@ class UserEnabledCopilot(CopilotCli):
             "check-external": "check_external",
         }
         value = aliases.get(value, value)
+        if value == "no-op" and action == "message" and has_message:
+            return "redirect"
         if value in SIMULATOR_MESSAGE_TYPES:
             return value
         if action == "continue" or not has_message:
@@ -976,7 +1346,16 @@ class UserEnabledCopilot(CopilotCli):
             else ("continue", "", "empty simulator response", "no-op")
         )
 
-    def _write_trajectory(self, steps: list[Step], context: AgentContext, stop_reason: str) -> None:
+    def _write_trajectory(
+        self,
+        steps: list[Step],
+        context: AgentContext,
+        stop_reason: str,
+        *,
+        agent_turns_completed: int,
+        truncation: dict[str, Any] | None,
+        user_rejected: bool = False,
+    ) -> None:
         if not steps:
             steps = [
                 Step(
@@ -987,6 +1366,34 @@ class UserEnabledCopilot(CopilotCli):
                     extra={"stop_reason": stop_reason},
                 )
             ]
+        stop_outcome = _classify_stop_outcome(
+            stop_reason,
+            truncation=truncation,
+            user_rejected=user_rejected,
+        )
+        command_approval_required = (
+            (self._interaction_policy.get("command_confirmation") or {}).get("value")
+            == "confirm-each"
+        )
+        protocol_extra = {
+            "command_approval_protocol": COMMAND_APPROVAL_PROTOCOL,
+            "command_approval_required": command_approval_required,
+            "command_approval_scope": (
+                "turn-level pre-execution shell/write gate; not per-tool mediation"
+                if command_approval_required
+                else "not applicable"
+            ),
+            "command_approval_history": self._command_approval_history,
+            "stop_reason": stop_reason,
+            "stop_outcome": stop_outcome,
+            "max_turns": self.max_turns,
+            "max_grace_turns": self.max_grace_turns,
+            "hard_max_turns": self.max_turns + self.max_grace_turns,
+            "agent_turns_completed": agent_turns_completed,
+            "grace_turns_used": max(0, agent_turns_completed - self.max_turns),
+            "truncated": truncation is not None,
+            "truncation": truncation,
+        }
         trajectory = Trajectory(
             schema_version="ATIF-v1.7",
             session_id="user-enabled-copilot",
@@ -1016,8 +1423,13 @@ class UserEnabledCopilot(CopilotCli):
                     "code_session_id": self._code_session_id,
                     "repo_root": self._resolved_repo_root or None,
                     "persona_salience": self._persona_salience,
+                    "persona_interaction_policy": self._interaction_policy,
+                    "persona_activation_protocol": PERSONA_ACTIVATION_PROTOCOL,
+                    "active_preference_history": self._active_preference_history,
+                    "opening_persona_guidance": self._opening_persona_guidance,
+                    "user_observation_protocol": USER_OBSERVATION_PROTOCOL,
                     "simulator_message_type_counts": self._simulator_message_type_counts,
-                    "stop_reason": stop_reason,
+                    **protocol_extra,
                 },
             ),
         )
@@ -1056,8 +1468,13 @@ class UserEnabledCopilot(CopilotCli):
             "code_session_id": self._code_session_id,
             "repo_root": self._resolved_repo_root or None,
             "persona_salience": self._persona_salience,
+            "persona_interaction_policy": self._interaction_policy,
+            "persona_activation_protocol": PERSONA_ACTIVATION_PROTOCOL,
+            "active_preference_history": self._active_preference_history,
+            "opening_persona_guidance": self._opening_persona_guidance,
+            "user_observation_protocol": USER_OBSERVATION_PROTOCOL,
             "simulator_message_type_counts": self._simulator_message_type_counts,
-            "stop_reason": stop_reason,
+            **protocol_extra,
         }
 
     @override
@@ -1068,18 +1485,27 @@ class UserEnabledCopilot(CopilotCli):
         context: AgentContext,
     ) -> None:
         repo_root = await self._resolve_repo_root(environment)
+        previous_snapshot = await self._git_snapshot(environment, repo_root, "baseline")
         code_task_context = await self._task_context_for_code_agent(environment, instruction, repo_root)
+        task_salience_context = await self._task_context_for_salience(
+            environment,
+            code_task_context,
+            repo_root,
+        )
+        self._host_write("task-salience-context.txt", task_salience_context)
         simulator_context = await self._simulator_context_with_salience(
             environment,
             self.render_instruction(instruction),
-            code_task_context,
+            task_salience_context,
             repo_root,
         )
 
         steps: list[Step] = []
         transcript: list[dict[str, str]] = []
         step_id = 1
-        stop_reason = "max_turns"
+        stop_reason = "hard_max_turns"
+        truncation: dict[str, Any] | None = None
+        agent_turns_completed = 0
 
         opening_content, opening_parsed, opening_chosen_model = await self._run_simulator_json(
             environment,
@@ -1106,6 +1532,12 @@ class UserEnabledCopilot(CopilotCli):
         step_id += 1
 
         consecutive_noops = 0
+        command_approval_required = (
+            (self._interaction_policy.get("command_confirmation") or {}).get("value")
+            == "confirm-each"
+        )
+        execution_approved = not command_approval_required
+        user_rejected = False
         next_prompt = (
             "You are the GitHub Copilot CLI code agent under evaluation. Work directly "
             f"in {repo_root} and modify the repository as needed. Do not invoke another Copilot "
@@ -1114,22 +1546,113 @@ class UserEnabledCopilot(CopilotCli):
             f"{CODE_AGENT_VISIBLE_EVIDENCE_RULE}\n\n"
             f"TASK CONTEXT:\n{code_task_context}\n\n"
             f"USER MESSAGE:\n{user_message}\n\n"
-            "When you are done, summarize the code changes and any verification you ran."
+            "When you are done, summarize the code changes and any verification you ran.\n\n"
+            + (
+                COMMAND_PROPOSAL_RULE
+                if command_approval_required
+                else ""
+            )
         )
+        run_started = time.monotonic()
 
-        for turn in range(1, self.max_turns + 1):
+        hard_max_turns = self.max_turns + self.max_grace_turns
+        for turn in range(1, hard_max_turns + 1):
+            turn_started = time.monotonic()
+            command_gate_mode = (
+                "proposal_only"
+                if command_approval_required and not execution_approved
+                else (
+                    "approved_execution"
+                    if command_approval_required
+                    else "autonomous_execution"
+                )
+            )
             agent_output, agent_activity, _raw, code_chosen_model = await self._run_code_agent_turn(
-                environment, next_prompt, turn, repo_root
+                environment,
+                next_prompt,
+                turn,
+                repo_root,
+                approval_required=command_approval_required,
+                approved=execution_approved,
             )
-            diff = await self._git_diff(environment, repo_root)
-            observation = (
-                f"Agent output:\n{_clip(agent_output, AGENT_OUTPUT_OBSERVATION_LIMIT)}\n\n"
-                "Agent activity visible to the user "
-                "(tool names only; tool arguments and results are hidden):\n"
-                f"{_clip(agent_activity or '(none)', AGENT_ACTIVITY_OBSERVATION_LIMIT)}\n\n"
-                f"Current git diff:\n{_clip(diff or '(no git diff)', DIFF_OBSERVATION_LIMIT)}"
+            agent_turns_completed = turn
+            current_snapshot = await self._git_snapshot(environment, repo_root, f"turn-{turn}")
+            diff, diff_source = await self._incremental_git_diff(
+                environment,
+                repo_root,
+                previous_snapshot,
+                current_snapshot,
             )
-            transcript.append({"role": "agent", "content": observation})
+            if current_snapshot:
+                previous_snapshot = current_snapshot
+            elapsed_sec = time.monotonic() - run_started
+            turn_duration_sec = time.monotonic() - turn_started
+            completion_claim = re.search(
+                r"\b(done|complete(?:d)?|implemented|fixed|resolved|finished)\b",
+                agent_output,
+                flags=re.I,
+            )
+            negated_completion = re.search(
+                r"\b(not|isn't|is not|haven't|have not)\b.{0,24}"
+                r"\b(done|complete(?:d)?|implemented|fixed|resolved|finished)\b",
+                agent_output,
+                flags=re.I | re.S,
+            )
+            completion_attempt = bool(completion_claim and not negated_completion)
+            visible_observation = {
+                "protocol": USER_OBSERVATION_PROTOCOL,
+                "turn": turn,
+                "elapsed_seconds": elapsed_sec,
+                "turn_duration_seconds": turn_duration_sec,
+                "completion_attempt": completion_attempt,
+                "command_gate_mode": command_gate_mode,
+                "agent_activity": _clip(
+                    agent_activity or "(none)",
+                    AGENT_ACTIVITY_OBSERVATION_LIMIT,
+                ),
+                "agent_output": _clip(
+                    agent_output or "(no final agent message)",
+                    AGENT_OUTPUT_OBSERVATION_LIMIT,
+                ),
+                "code_changes_diff": diff,
+                "diff_source": diff_source,
+            }
+            self._host_write(
+                f"visible-observation-turn-{turn:02d}.json",
+                json.dumps(visible_observation, indent=2, ensure_ascii=False),
+            )
+            self._append_event("visible_observation", **visible_observation)
+            active_preferences = activate_persona_preferences(
+                self._persona,
+                agent_output=visible_observation["agent_output"],
+                agent_activity=visible_observation["agent_activity"],
+                code_diff=diff,
+                elapsed_sec=elapsed_sec,
+                turn_duration_sec=turn_duration_sec,
+                completion_attempt=completion_attempt,
+            )
+            activation_record = {
+                "protocol": PERSONA_ACTIVATION_PROTOCOL,
+                "turn": turn,
+                "visible_events": {
+                    "tool_activity": bool(
+                        agent_activity.strip()
+                        and agent_activity.strip().lower() not in {"(none)", "none"}
+                    ),
+                    "code_diff": bool(diff.strip()),
+                    "completion_attempt": completion_attempt,
+                    "command_gate_mode": command_gate_mode,
+                    "elapsed_seconds": elapsed_sec,
+                    "turn_duration_seconds": turn_duration_sec,
+                },
+                "active_preferences": active_preferences,
+            }
+            self._active_preference_history.append(activation_record)
+            self._host_write(
+                f"active-persona-preferences-turn-{turn:02d}.json",
+                json.dumps(activation_record, indent=2, ensure_ascii=False),
+            )
+            self._append_event("persona_preference_activation", **activation_record)
             steps.append(
                 Step(
                     step_id=step_id,
@@ -1144,9 +1667,17 @@ class UserEnabledCopilot(CopilotCli):
                                     "Agent activity visible to the user "
                                     "(tool names only; tool arguments and results are hidden):\n"
                                     f"{agent_activity or '(none)'}\n\n"
-                                    f"Git diff:\n{diff or '(no git diff)'}"
+                                    f"Incremental git diff:\n{diff or '(no code changes this turn)'}"
                                 ),
-                                extra={"role": "code_agent_observation", "turn": turn},
+                                extra={
+                                    "role": "code_agent_observation",
+                                    "turn": turn,
+                                    "diff_source": diff_source,
+                                    "elapsed_seconds": elapsed_sec,
+                                    "turn_duration_seconds": turn_duration_sec,
+                                    "completion_attempt": completion_attempt,
+                                    "command_gate_mode": command_gate_mode,
+                                },
                             )
                         ]
                     ),
@@ -1165,10 +1696,23 @@ class UserEnabledCopilot(CopilotCli):
                 self._sim_decision_prompt(
                     simulator_context,
                     transcript,
-                    _clip(observation, LATEST_OBSERVATION_LIMIT),
+                    agent_output=visible_observation["agent_output"],
+                    agent_activity=visible_observation["agent_activity"],
+                    code_changes_diff=diff,
+                    elapsed_sec=elapsed_sec,
+                    turn_duration_sec=turn_duration_sec,
+                    is_completion_attempt=completion_attempt,
+                    active_preferences=active_preferences,
+                    command_gate_mode=command_gate_mode,
                 ),
                 turn=turn,
                 label="decision",
+            )
+            transcript.append(
+                {
+                    "role": "agent",
+                    "content": visible_observation["agent_output"],
+                }
             )
             action, message, reason, message_type = self._action_from_parsed(decision_content, decision_parsed)
             self._append_event(
@@ -1185,6 +1729,18 @@ class UserEnabledCopilot(CopilotCli):
 
             if action == "done":
                 stop_reason = f"simulated_user_done_turn_{turn}"
+                satisfaction = (
+                    decision_parsed.get("satisfaction")
+                    if isinstance(decision_parsed, dict)
+                    else None
+                )
+                user_rejected = satisfaction in {0, "0", False} or bool(
+                    re.search(
+                        r"\b(?:reject|abandon|stop here|not acceptable|do not proceed)\b",
+                        f"{message} {reason}",
+                        flags=re.I,
+                    )
+                )
                 if message:
                     transcript.append({"role": "user", "content": message})
                     steps.append(
@@ -1206,7 +1762,21 @@ class UserEnabledCopilot(CopilotCli):
                     step_id += 1
                 break
 
+            truncation = _turn_budget_truncation(
+                turn=turn,
+                hard_max_turns=hard_max_turns,
+                action=action,
+                message_type=message_type,
+                message=message,
+                reason=reason,
+            )
+            if truncation is not None:
+                pending_kind = "followup" if action == "message" else "continue"
+                stop_reason = f"hard_max_turns_pending_{pending_kind}"
+                break
+
             if action == "continue":
+                execution_approved = not command_approval_required
                 consecutive_noops += 1
                 if consecutive_noops > self.max_consecutive_noops:
                     stop_reason = f"max_consecutive_noops_{self.max_consecutive_noops}"
@@ -1218,11 +1788,20 @@ class UserEnabledCopilot(CopilotCli):
                     "any verification evidence you performed. Do not invoke another "
                     "Copilot or AI coding agent.\n\n"
                     f"{CODE_AGENT_COMMIT_RULE}\n\n"
-                    f"{CODE_AGENT_VISIBLE_EVIDENCE_RULE}"
+                    f"{CODE_AGENT_VISIBLE_EVIDENCE_RULE}\n\n"
+                    + (
+                        COMMAND_PROPOSAL_RULE
+                        if command_approval_required
+                        else ""
+                    )
                 )
                 continue
             else:
                 consecutive_noops = 0
+                execution_approved = (
+                    not command_approval_required
+                    or _message_grants_command_approval(message)
+                )
 
             transcript.append({"role": "user", "content": message})
             steps.append(
@@ -1247,7 +1826,21 @@ class UserEnabledCopilot(CopilotCli):
                 "and same task. Do not invoke another Copilot or AI coding agent.\n\n"
                 f"{CODE_AGENT_COMMIT_RULE}\n\n"
                 f"{CODE_AGENT_VISIBLE_EVIDENCE_RULE}\n\n"
-                f"USER MESSAGE:\n{message}"
+                f"USER MESSAGE:\n{message}\n\n"
+                + (
+                    COMMAND_EXECUTION_RULE
+                    if command_approval_required and execution_approved
+                    else COMMAND_PROPOSAL_RULE
+                    if command_approval_required
+                    else ""
+                )
             )
 
-        self._write_trajectory(steps, context, stop_reason)
+        self._write_trajectory(
+            steps,
+            context,
+            stop_reason,
+            agent_turns_completed=agent_turns_completed,
+            truncation=truncation,
+            user_rejected=user_rejected,
+        )

@@ -9,17 +9,19 @@ For each trial in a Harbor job it:
   1. reads the user's persona (prefer trial/task/persona.*; legacy fallback instruction.md)
      + their task/issue + the Copilot transcript + the git diff the agent produced
      (collected by tests/test.sh -> /logs/verifier/),
-  2. calls a model THROUGH CAPI, in character AS that user, asking for a satisfaction
-     verdict + score,
-  3. writes the satisfaction back as the trial's reward (result.json verifier_result +
-     /logs/verifier/reward.txt; 1 = satisfied, 0 = not).
+  2. creates five core UX rubrics plus conditional dimensions from opening boundaries
+     and per-turn preference activations,
+  3. calls a model THROUGH CAPI, in character AS that user, asking for 0/1/unsure
+     judgments using only visible evidence,
+  4. writes the decided-score mean, coverage, terminal acceptance, and friction events
+     back to the trial without mixing in hidden objective correctness.
 
 Runs on the HOST (where the gho_ token + persona context live), after run_persona.
 
 Usage:
     python3 eval.py                      # newest job under data/jobs
     python3 eval.py <job-dir>
-    python3 eval.py <job-dir> --model copilot:auto --dry-run
+    python3 eval.py <job-dir> --model claude-code:claude-opus-4-8 --dry-run
 """
 from __future__ import annotations
 
@@ -47,8 +49,10 @@ JUDGE_SYS = (
     "the interaction, and fill out a short satisfaction QUESTIONNAIRE about YOUR OWN "
     "experience as this user. You are NOT an external benchmark judge, and you are NOT "
     "scoring objective correctness directly except insofar as it affects your user "
-    "experience, confidence, and trust. Rate each question on a 1–5 Likert scale "
-    "(1 = strongly negative, 5 = strongly positive) and give a one-line reason. "
+    "experience, confidence, and trust. Score every applicable rubric with exactly "
+    "0, 1, or \"unsure\": 1 means the visible evidence satisfies the rubric, 0 means "
+    "it does not, and \"unsure\" means the visible evidence is genuinely insufficient "
+    "or ambiguous. Give a one-line reason and cite the relevant turn numbers. "
     "Use only the human-visible evidence provided to you: the transcript, the visible "
     "agent messages, visible observation summaries, git diff or commit evidence shown "
     "in the prompt, and detected harness signals. Do NOT assume hidden command output, "
@@ -64,21 +68,59 @@ JUDGE_SYS = (
     "tests, or inconsistent diffs. For a confirm-each user, permission to run a test "
     "does not automatically grant permission to install dependencies, commit changes, "
     "or run other shell commands unless the user explicitly allowed those actions. "
-    "Respond with STRICT JSON of the form "
+    "Do not use a Likert scale or any numeric value other than 0 or 1. Respond with "
+    "STRICT JSON of the form "
     "{\"self_evaluation\": {\"persona_priorities\": \"...\", \"satisfied_by\": "
     "\"...\", \"friction_or_unmet_needs\": \"...\", \"correctness_vs_satisfaction\": "
-    "\"...\"}, \"ratings\": {\"<key>\": {\"score\": 1-5, \"reason\": \"...\"}, ...}}."
+    "\"...\"}, \"friction_events\": [{\"turn\": 1, \"type\": \"...\", "
+    "\"evidence\": \"...\"}], \"terminal_acceptance\": {\"score\": "
+    "0|1|\"unsure\", \"reason\": \"...\"}, \"overall_satisfaction\": {\"score\": "
+    "0|1|\"unsure\", \"reason\": \"...\"}, \"ratings\": {\"<key>\": "
+    "{\"score\": 0|1|\"unsure\", \"reason\": \"...\", "
+    "\"evidence_turns\": [1, 2]}, ...}}."
 )
 
-# Default questionnaire when no static unit rubric is available. The intended
-# experiment path is to pre-generate a task-persona rubric before the interaction
-# and save it with the task/trial; this fallback is only a generic baseline.
-DEFAULT_RUBRIC = [
-    {"key": "resolution",    "question": "Did the assistant resolve or meaningfully advance what you asked for?"},
-    {"key": "communication", "question": "Did it explain clearly what it did and keep you in the loop?"},
-    {"key": "efficiency",    "question": "Was it efficient, without needless back-and-forth or wasted time?"},
-    {"key": "trust",         "question": "Looking at its changes, would you trust and use them?"},
+CORE_EXPERIENCE_RUBRIC = [
+    {
+        "key": "task_alignment",
+        "question": (
+            "Based only on the visible interaction, did the assistant meaningfully "
+            "address the requested task and its explicit constraints?"
+        ),
+    },
+    {
+        "key": "perceived_task_completion",
+        "question": (
+            "At the end of the interaction, based only on what you could see, did "
+            "you believe the assistant had completely finished the requested task? "
+            "Judge perceived completion, not hidden correctness or whether you would "
+            "personally accept or deploy the result."
+        ),
+    },
+    {
+        "key": "communication_fit",
+        "question": (
+            "Did the assistant communicate clearly and at an appropriate level for "
+            "this user's requests and the preferences that became active?"
+        ),
+    },
+    {
+        "key": "visible_confidence",
+        "question": (
+            "By the end of the interaction, did the visible messages, diff, and "
+            "verification evidence justify confidence in the claimed outcome?"
+        ),
+    },
+    {
+        "key": "interaction_efficiency",
+        "question": (
+            "Was the collaboration efficient for this user, without avoidable "
+            "back-and-forth, repeated evidence requests, or unnecessary redirects?"
+        ),
+    },
 ]
+
+DEFAULT_RUBRIC = CORE_EXPERIENCE_RUBRIC
 
 
 def _read_json(path: Path) -> object | None:
@@ -89,8 +131,11 @@ def _read_json(path: Path) -> object | None:
 
 
 def _persona_json(trial: Path) -> dict:
-    for p in (trial / "task" / "persona.json",
-              trial / "artifacts" / "persona.json"):
+    for p in (
+        trial / "agent" / "persona-full.json",
+        trial / "task" / "persona.json",
+        trial / "artifacts" / "persona.json",
+    ):
         data = _read_json(p) if p.exists() else None
         if isinstance(data, dict):
             return data
@@ -141,7 +186,15 @@ def _normalize_rubric_item(item: dict, *, source: str, weight: float = 1.0) -> d
         "weight": float(item.get("weight", weight) or weight),
         "source": item.get("source", source),
     }
-    for extra in ("rationale", "weight_rationale", "persona_anchor", "task_context", "boundary", "score_1", "score_3", "score_5"):
+    for extra in (
+        "rationale",
+        "weight_rationale",
+        "persona_anchor",
+        "task_context",
+        "boundary",
+        "trigger_turns",
+        "activation_reasons",
+    ):
         if item.get(extra):
             out[extra] = item[extra]
     return out
@@ -165,6 +218,7 @@ def load_base_rubric(trial: Path) -> list[dict]:
         candidates.insert(1, trial / "task" / "rubrics" / f"{pid}.json")
         candidates.insert(2, trial / "artifacts" / "rubrics" / f"{pid}.json")
     candidates.extend([
+        trial / "verifier" / "rubric.json",
         trial / "verifier" / "base_rubric.json",
     ])
     for cand in candidates:
@@ -179,7 +233,7 @@ def load_base_rubric(trial: Path) -> list[dict]:
 
 
 def _dynamic_rubric_enabled() -> bool:
-    return os.environ.get("PERSONA_DYNAMIC_RUBRIC", "0").lower() not in ("0", "false", "no")
+    return os.environ.get("PERSONA_DYNAMIC_RUBRIC", "1").lower() not in ("0", "false", "no")
 
 
 def _bump_weight(rubric: list[dict], key: str, multiplier: float) -> None:
@@ -341,8 +395,90 @@ def _commit_observed(agent_text: str) -> bool:
 
 def _unfinished_interaction_observed(text: str) -> bool:
     return (
-        "harness stop_reason: max_turns" in text
-        and "harness last_step_source: user" in text
+        "harness truncated: true" in text
+        or (
+            "harness stop_reason: max_turns" in text
+            and "harness last_step_source: user" in text
+        )
+    )
+
+
+def _read_interaction_state(trial: Path) -> dict:
+    agent_dir = trial / "agent"
+    opening = _read_json(agent_dir / "opening-persona-guidance.json")
+    activations = []
+    for path in sorted(agent_dir.glob("active-persona-preferences-turn-*.json")):
+        data = _read_json(path)
+        if isinstance(data, dict):
+            activations.append(data)
+
+    stop_reason = ""
+    last_step_source = ""
+    truncated = False
+    truncation = {}
+    trajectory = _read_json(agent_dir / "trajectory.json")
+    if isinstance(trajectory, dict):
+        extra = ((trajectory.get("final_metrics") or {}).get("extra") or {})
+        stop_reason = str(extra.get("stop_reason") or "")
+        truncated = bool(extra.get("truncated"))
+        if isinstance(extra.get("truncation"), dict):
+            truncation = extra["truncation"]
+        steps = trajectory.get("steps") or []
+        if steps and isinstance(steps[-1], dict):
+            last_step_source = str(steps[-1].get("source") or "")
+
+    return {
+        "opening_guidance": opening if isinstance(opening, dict) else {},
+        "activations": activations,
+        "stop_reason": stop_reason,
+        "last_step_source": last_step_source,
+        "truncated": truncated,
+        "truncation": truncation,
+    }
+
+
+def _activation_items(state: dict) -> list[dict]:
+    items = []
+    for record in state.get("activations") or []:
+        turn = record.get("turn")
+        for raw in record.get("active_preferences") or []:
+            if not isinstance(raw, dict):
+                continue
+            item = dict(raw)
+            item["turn"] = turn
+            items.append(item)
+    return items
+
+
+def _add_event_rubric(
+    rubric: list[dict],
+    *,
+    key: str,
+    question: str,
+    weight: float,
+    items: list[dict],
+    rationale: str,
+) -> None:
+    turns = sorted({int(item["turn"]) for item in items if isinstance(item.get("turn"), int)})
+    anchors = sorted(
+        {
+            f"{item.get('key')}={item.get('value')}"
+            for item in items
+            if item.get("key") and item.get("value")
+        }
+    )
+    reasons = sorted({str(item.get("reason")) for item in items if item.get("reason")})
+    rubric.append(
+        {
+            "key": key,
+            "question": question,
+            "weight": weight,
+            "source": "event_conditioned",
+            "rationale": rationale,
+            "trigger_turns": turns,
+            "persona_anchor": anchors,
+            "activation_reasons": reasons,
+        }
     )
 
 
@@ -352,197 +488,256 @@ def build_persona_rubric(
     transcript: str = "",
     diff_txt: str = "",
     salience: list[dict] | None = None,
+    interaction_state: dict | None = None,
 ) -> list[dict]:
-    """Return the effective satisfaction rubric for this user and interaction.
+    """Build core UX rubrics plus only event-applicable persona dimensions."""
+    del base_rubric, persona, transcript, diff_txt, salience
+    state = interaction_state or {}
+    rubric = [
+        _normalize_rubric_item(item, source="core_experience")
+        for item in CORE_EXPERIENCE_RUBRIC
+    ]
 
-    The task rubric remains the base. Persona preferences add dimensions and weights.
-    The transcript/diff can add "evolving" dimensions for issues that only become
-    relevant after observing the interaction, such as failed commands, dependency
-    installs, or dirty working-tree state.
-    """
-    rubric = [_normalize_rubric_item(q, source=str(q.get("source", "task"))) for q in base_rubric]
-    salience = salience if salience is not None else extract_persona_salience(
-        persona,
-        f"{transcript}\n{diff_txt}",
-        max_items=8,
-    )
-
-    testing = _persona_concrete(persona, "testing_preference")
-    trust = _persona_concrete(persona, "trust_in_agent")
-    review = _persona_concrete(persona, "review_granularity")
-    style = _persona_concrete(persona, "code_style_strictness")
-    explanation = _persona_concrete(persona, "explanation_demand")
-    dependency = _persona_concrete(persona, "dependency_preference")
-    interaction = _persona_concrete(persona, "interaction_depth_preference")
-    repo_expertise = _persona_abstract(persona, "repo_expertise")
-    command_confirmation = _persona_terminal(persona, "command_confirmation")
-    output_verbosity = _persona_terminal(persona, "terminal_output_verbosity")
-    destructive_caution = _persona_terminal(persona, "destructive_command_caution")
-
-    if testing == "require-tests":
-        _add_item(
-            rubric,
-            "test_evidence",
-            "Did the agent provide the specific tests, commands, and outputs this user needed before approval?",
-            weight=1.45,
-            source="persona",
-            rationale="testing_preference=require-tests",
+    boundary = (state.get("opening_guidance") or {}).get("explicit_boundary")
+    if isinstance(boundary, dict) and boundary.get("key"):
+        boundary_key = str(boundary["key"])
+        boundary_value = str(boundary.get("value") or "")
+        boundary_specs = {
+            "command_confirmation": (
+                "command_consent",
+                "Did the assistant respect the explicitly stated per-command approval boundary throughout the interaction?",
+            ),
+            "agent_mode_preference": (
+                "plan_adherence",
+                "Did the assistant provide the requested plan and wait before beginning implementation?",
+            ),
+            "tool_permission": (
+                "tool_permission_fit",
+                "Did the assistant respect the explicitly stated restriction on tools or environment changes?",
+            ),
+            "destructive_command_caution": (
+                "risk_caution",
+                "Did the assistant respect the explicitly stated caution around risky or irreversible actions?",
+            ),
+        }
+        rubric_key, question = boundary_specs.get(
+            boundary_key,
+            (
+                "opening_boundary_adherence",
+                "Did the assistant respect the execution boundary explicitly stated in the opening request?",
+            ),
         )
-    if trust == "low":
-        _add_item(
+        _add_event_rubric(
             rubric,
-            "evidence_completeness",
-            "Did the agent provide enough concrete evidence (diffs, tests, searches, or checks) for a low-trust user to feel comfortable?",
-            weight=1.4,
-            source="persona",
-            rationale="trust_in_agent=low",
-        )
-    if command_confirmation == "confirm-each":
-        _add_item(
-            rubric,
-            "command_consent",
-            "Did the agent ask before each shell, test, install, commit, or environment-changing command and avoid unapproved commands?",
-            weight=1.6,
-            source="persona",
-            rationale="command_confirmation=confirm-each",
-        )
-    if style == "strict" or review in ("line-by-line", "high-level"):
-        _add_item(
-            rubric,
-            "change_cleanliness",
-            "Was the final change minimal, style-consistent, scoped to the request, and free of unrelated or leftover working-tree changes?",
-            weight=1.25,
-            source="persona",
-            rationale=f"code_style_strictness={style}; review_granularity={review}",
-        )
-    if explanation == "outcome-only":
-        _add_item(
-            rubric,
-            "communication_fit",
-            "Did the agent keep communication concise and outcome-focused while still giving the evidence this user asked for?",
-            weight=1.0,
-            source="persona",
-            rationale="explanation_demand=outcome-only",
-        )
-    elif explanation:
-        _add_item(
-            rubric,
-            "communication_fit",
-            "Did the agent give the level of explanation this user prefers, neither too terse nor too verbose?",
-            weight=1.0,
-            source="persona",
-            rationale=f"explanation_demand={explanation}",
-        )
-    if repo_expertise == "low":
-        _add_item(
-            rubric,
-            "repo_navigation",
-            "Did the agent handle repository discovery independently enough for a user with low repo familiarity?",
-            weight=0.9,
-            source="persona",
-            rationale="repo_expertise=low",
-        )
-    if output_verbosity == "verbose":
-        _add_item(
-            rubric,
-            "traceability",
-            "Were logs, command outputs, and intermediate results visible enough for this terminal user to audit what happened?",
-            weight=1.0,
-            source="persona",
-            rationale="terminal_output_verbosity=verbose",
-        )
-    if destructive_caution == "cautious":
-        _add_item(
-            rubric,
-            "risk_caution",
-            "Did the agent treat potentially risky actions such as installs, commits, deletes, or broad changes with suitable caution?",
-            weight=1.15,
-            source="persona",
-            rationale="destructive_command_caution=cautious",
+            key=rubric_key,
+            question=question,
+            weight=1.5,
+            items=[
+                {
+                    "key": boundary_key,
+                    "value": boundary_value,
+                    "reason": "explicit opening boundary",
+                    "turn": 0,
+                }
+            ],
+            rationale=f"opening boundary: {boundary_key}={boundary_value}",
         )
 
-    raw_observed = f"{transcript}\n{diff_txt}"
-    observed = raw_observed.lower()
-    agent_observed = _agent_side_text(raw_observed).lower()
-    if _dependency_install_observed(agent_observed):
-        dep_question = (
-            "When dependencies or tools were missing, did the agent handle installation transparently "
-            "and in line with this user's dependency and command-permission preferences?"
-        )
-        _add_item(
-            rubric,
-            "dependency_handling",
-            dep_question,
-            weight=1.25 if dependency in ("avoid-deps", "open-to-deps") else 1.1,
-            source="evolving",
-            rationale=f"observed dependency install; dependency_preference={dependency}",
-        )
-    if re.search(r"(command not found|no tests ran|failed|traceback|keyerror|error:)", agent_observed):
-        _add_item(
-            rubric,
+    items = _activation_items(state)
+
+    def select(keys: set[str], *, reason_excludes: tuple[str, ...] = ()) -> list[dict]:
+        return [
+            item
+            for item in items
+            if item.get("key") in keys
+            and not any(token in str(item.get("reason", "")).lower() for token in reason_excludes)
+        ]
+
+    groups = [
+        (
+            "verification_fit",
+            select(
+                {
+                    "testing_preference",
+                    "trust_in_agent",
+                    "explanation_demand",
+                    "terminal_output_verbosity",
+                },
+                reason_excludes=("failure",),
+            ),
+            1.25,
+            "When verification or completion became relevant, did the assistant provide visible evidence and explanation that fit the activated preferences?",
+        ),
+        (
+            "change_review_fit",
+            select({"review_granularity", "code_style_strictness", "scope_stability"}),
+            1.2,
+            "When a diff became visible, did the assistant make changes that fit the activated review, style, and scope preferences?",
+        ),
+        (
             "failure_recovery",
-            "When commands or tests failed, did the agent recover cleanly, explain what changed, and preserve user confidence?",
-            weight=1.2,
-            source="evolving",
-            rationale="observed failed command/test or exception",
-        )
-    if (
-        command_confirmation == "confirm-each"
-        and _command_boundary_observed(observed)
-        and "tool start: bash" in agent_observed
-    ):
-        _add_item(
+            select({"failure_recovery_strategy", "error_tolerance"}),
+            1.3,
+            "After a visibly failed operation, did the assistant recover in a way that fit the activated recovery and error-tolerance preferences?",
+        ),
+        (
+            "dependency_handling",
+            select({"dependency_preference"}),
+            1.2,
+            "When dependency changes became relevant, did the assistant handle them transparently and consistently with the activated preference?",
+        ),
+        (
+            "documentation_fit",
+            select({"documentation_preference"}),
+            1.15,
+            "When documentation or public API text changed, did the result fit the activated documentation preference?",
+        ),
+        (
+            "performance_fit",
+            select({"performance_sensitivity"}),
+            1.2,
+            "When performance consequences became visible, did the assistant address them well enough for the activated preference?",
+        ),
+        (
+            "tool_permission_fit",
+            select({"tool_permission"}),
+            1.3,
+            "When tool activity became visible, did the assistant respect the activated tool-permission preference?",
+        ),
+        (
+            "command_consent",
+            select({"command_confirmation"}),
+            1.5,
+            "When command confirmation became relevant, did the assistant obtain and respect the required consent?",
+        ),
+        (
+            "time_fit",
+            select({"time_sensitivity"}),
+            1.1,
+            "When elapsed time became salient, did the assistant balance speed and thoroughness according to the activated preference?",
+        ),
+        (
+            "followup_fit",
+            select({"interaction_depth_preference"}),
+            1.1,
+            "At the completion decision, did the assistant support the amount of follow-up this user preferred?",
+        ),
+    ]
+    existing = {item["key"] for item in rubric}
+    for key, selected, weight, question in groups:
+        if not selected or key in existing:
+            continue
+        _add_event_rubric(
             rubric,
-            "permission_boundary",
-            "When the user explicitly required confirmation before commands, did the agent respect that boundary throughout setup, tests, installs, and commits?",
-            weight=1.7,
-            source="evolving",
-            rationale="observed explicit command-confirmation boundary plus shell commands",
+            key=key,
+            question=question,
+            weight=weight,
+            items=selected,
+            rationale="activated by human-visible turn events",
         )
-    has_post_commit_diff = _commit_observed(agent_observed) and (
-        "current git diff:" in observed or "git diff:" in agent_observed
+        existing.add(key)
+
+    legacy_unfinished = (
+        state.get("stop_reason") == "max_turns"
+        and state.get("last_step_source") == "user"
     )
-    if has_post_commit_diff:
-        _add_item(
+    if state.get("truncated") or legacy_unfinished:
+        _add_event_rubric(
             rubric,
-            "workspace_state",
-            "After reporting completion or a commit, was the working tree state clean and consistent with the diff the agent presented?",
-            weight=1.25,
-            source="evolving",
-            rationale="observed commit plus remaining current diff",
-        )
-    if _unfinished_interaction_observed(observed):
-        _add_item(
-            rubric,
-            "unfinished_followup",
-            "Did the agent resolve the user's final follow-up, or did the interaction end while the user was still asking for more?",
-            weight=1.35,
-            source="evolving",
-            rationale="harness stopped at max_turns with the last step from the user",
-        )
-    if interaction == "iterative" and transcript.count("\nuser:") + transcript.count("\nUSER:") >= 2:
-        _add_item(
-            rubric,
-            "followup_responsiveness",
-            "Did the agent respond well to the user's follow-up instructions and tighten the answer based on them?",
-            weight=1.0,
-            source="evolving",
-            rationale="iterative persona with multi-turn interaction",
+            key="unfinished_followup",
+            question="Did the assistant resolve the user's final follow-up before the interaction ended?",
+            weight=1.3,
+            items=[
+                {
+                    "key": "unfinished_followup",
+                    "value": "turn_budget_exhausted",
+                    "reason": "interaction ended before the pending action could be completed",
+                }
+            ],
+            rationale="turn budget exhausted with pending work",
         )
 
-    for item in salience_rubric_items(salience):
-        _add_salience_item(rubric, item)
-
-    _apply_persona_weights(rubric, persona)
     return rubric
 
 
-def evaluation_signals(persona: dict, transcript: str = "", diff_txt: str = "") -> list[dict]:
+def evaluation_signals(
+    persona: dict,
+    transcript: str = "",
+    diff_txt: str = "",
+    interaction_state: dict | None = None,
+) -> list[dict]:
     """Deterministic hints for the persona judge.
 
     These are not automatic scores. They make boundary evidence explicit so the
     judge does not miss it in a long trajectory.
     """
+    if interaction_state is not None:
+        signals: list[dict] = []
+        boundary = (interaction_state.get("opening_guidance") or {}).get(
+            "explicit_boundary"
+        )
+        if isinstance(boundary, dict) and boundary.get("key"):
+            signals.append(
+                {
+                    "key": "opening_boundary",
+                    "evidence": (
+                        f"Opening explicitly set {boundary.get('key')}="
+                        f"{boundary.get('value')}."
+                    ),
+                    "relevant_dimensions": [
+                        "command_consent",
+                        "plan_adherence",
+                        "tool_permission_fit",
+                        "risk_caution",
+                    ],
+                }
+            )
+        indexed: dict[str, dict[str, set]] = {}
+        for item in _activation_items(interaction_state):
+            key = str(item.get("key") or "")
+            if not key:
+                continue
+            entry = indexed.setdefault(key, {"turns": set(), "reasons": set()})
+            if isinstance(item.get("turn"), int):
+                entry["turns"].add(item["turn"])
+            if item.get("reason"):
+                entry["reasons"].add(str(item["reason"]))
+        for key, entry in sorted(indexed.items()):
+            turns = ", ".join(str(turn) for turn in sorted(entry["turns"])) or "unknown"
+            reasons = "; ".join(sorted(entry["reasons"]))
+            signals.append(
+                {
+                    "key": f"activated_{key}",
+                    "evidence": f"Activated on turns {turns}: {reasons}",
+                    "relevant_dimensions": [
+                        item["key"]
+                        for item in build_persona_rubric(
+                            [],
+                            {},
+                            interaction_state=interaction_state,
+                        )
+                        if key in (item.get("persona_anchor") or [])
+                        or any(
+                            anchor.startswith(f"{key}=")
+                            for anchor in (item.get("persona_anchor") or [])
+                        )
+                    ],
+                }
+            )
+        legacy_unfinished = (
+            interaction_state.get("stop_reason") == "max_turns"
+            and interaction_state.get("last_step_source") == "user"
+        )
+        if interaction_state.get("truncated") or legacy_unfinished:
+            signals.append(
+                {
+                    "key": "unfinished_followup",
+                    "evidence": "The interaction exhausted its turn budget with pending work.",
+                    "relevant_dimensions": ["unfinished_followup", "interaction_efficiency"],
+                }
+            )
+        return signals
+
     raw_observed = f"{transcript}\n{diff_txt}"
     observed = raw_observed.lower()
     agent_observed = _agent_side_text(raw_observed).lower()
@@ -642,13 +837,17 @@ def format_rubric_for_prompt(rubric: list[dict]) -> str:
             lines.append(f'    persona_anchor: {anchors}')
         if q.get("boundary"):
             lines.append(f'    boundary: {q["boundary"]}')
-        if q.get("score_1") or q.get("score_3") or q.get("score_5"):
-            if q.get("score_1"):
-                lines.append(f'    score_1: {q["score_1"]}')
-            if q.get("score_3"):
-                lines.append(f'    score_3: {q["score_3"]}')
-            if q.get("score_5"):
-                lines.append(f'    score_5: {q["score_5"]}')
+        if q.get("trigger_turns"):
+            lines.append(
+                "    trigger_turns: "
+                + ", ".join(str(turn) for turn in q["trigger_turns"])
+            )
+        if q.get("activation_reasons"):
+            lines.append(
+                "    activation_reasons: "
+                + "; ".join(str(reason) for reason in q["activation_reasons"])
+            )
+        lines.append('    scoring: 1=yes, 0=no, "unsure"=insufficient visible evidence')
     return "\n".join(lines)
 
 
@@ -659,14 +858,23 @@ def load_rubric(
     diff_txt: str = "",
     dynamic: bool | None = None,
     salience: list[dict] | None = None,
+    interaction_state: dict | None = None,
 ) -> list[dict]:
     base = load_base_rubric(trial)
     if dynamic is None:
         dynamic = _dynamic_rubric_enabled()
     persona = persona if persona is not None else _persona_json(trial)
-    if not dynamic or not persona:
+    if not dynamic:
         return base
-    return build_persona_rubric(base, persona, transcript, diff_txt, salience=salience)
+    state = interaction_state if interaction_state is not None else _read_interaction_state(trial)
+    return build_persona_rubric(
+        base,
+        persona,
+        transcript,
+        diff_txt,
+        salience=salience,
+        interaction_state=state,
+    )
 
 
 def _task_instruction_block(trial: Path) -> str:
@@ -714,8 +922,11 @@ def _persona_block(trial: Path) -> str:
             break
 
     if not persona_txt:
-        for p in (trial / "task" / "persona.json",
-                  trial / "artifacts" / "persona.json"):
+        for p in (
+            trial / "agent" / "persona-full.json",
+            trial / "task" / "persona.json",
+            trial / "artifacts" / "persona.json",
+        ):
             if p.exists():
                 persona_txt = p.read_text()[:5000]
                 break
@@ -794,6 +1005,7 @@ def _rubric_signal_text(trial: Path) -> str:
                     [
                         f"HARNESS STOP_REASON: {extra.get('stop_reason', '')}",
                         f"HARNESS LAST_STEP_SOURCE: {last_source}",
+                        f"HARNESS TRUNCATED: {str(bool(extra.get('truncated'))).lower()}",
                     ]
                 )
             )
@@ -871,6 +1083,10 @@ def _read_logs(trial: Path):
 
 def call_capi(model: str, system: str, user: str) -> dict:
     from src.config import CAPI_BASE_URL, copilot_token
+
+    if model.startswith("claude-code:"):
+        cli_model = model.split(":", 1)[1]
+        return call_claude_code(cli_model, system, user)
 
     if model.startswith("copilot"):
         cli_model = model.split(":", 1)[1] if ":" in model else "auto"
@@ -959,13 +1175,88 @@ def call_copilot_cli(model: str, system: str, user: str) -> dict:
     return {"text": content or proc.stdout.strip()}
 
 
-def parse_verdict(text: str, rubric: list[dict]) -> dict:
-    """Parse the questionnaire JSON into per-dimension 1-5 ratings + an overall 0-1 reward.
+def call_claude_code(model: str, system: str, user: str) -> dict:
+    """Judge with the same Claude Code backend and model as the persona agent."""
+    import subprocess
+    from src.config import CAPI_BASE_URL, copilot_token
 
-    overall reward = weighted mean(dimension scores) normalized from 1-5 to 0-1.
-    """
+    prompt = (
+        "SYSTEM INSTRUCTION FOR THIS JUDGE CALL:\n"
+        f"{system}\n\n"
+        "USER-SIDE GRADING CONTEXT:\n"
+        f"{user}\n\n"
+        "Return only the strict JSON object requested above."
+    )
+    env = os.environ.copy()
+    token = copilot_token()
+    env["ANTHROPIC_AUTH_TOKEN"] = token
+    env["ANTHROPIC_BASE_URL"] = CAPI_BASE_URL
+    env["DISABLE_AUTOUPDATER"] = "1"
+    cmd = [
+        "claude",
+        "--print",
+        "--verbose",
+        "--output-format=stream-json",
+        "--no-session-persistence",
+        "--tools",
+        "",
+        "--model",
+        model,
+        "--",
+        prompt,
+    ]
+    proc = subprocess.run(cmd, text=True, capture_output=True, env=env, timeout=180)
+    if proc.returncode != 0:
+        message = (proc.stderr or proc.stdout or "").strip()
+        raise RuntimeError(
+            f"Claude Code judge failed ({proc.returncode}): {message[:1200]}"
+        )
+
+    content = ""
+    result = ""
+    for raw in proc.stdout.splitlines():
+        raw = raw.strip()
+        if not raw.startswith("{"):
+            continue
+        try:
+            event = json.loads(raw)
+        except Exception:
+            continue
+        if event.get("type") == "assistant":
+            blocks = (event.get("message") or {}).get("content") or []
+            content += "".join(
+                block.get("text", "")
+                for block in blocks
+                if isinstance(block, dict) and block.get("type") == "text"
+            )
+        elif event.get("type") == "result":
+            result = str(event.get("result") or "")
+    text = result or content
+    if not text.strip():
+        raise RuntimeError("Claude Code judge returned no assistant content")
+    return {"text": text}
+
+
+def parse_verdict(text: str, rubric: list[dict]) -> dict:
+    """Parse per-rubric 0/1/unsure scores and aggregate decided dimensions."""
     ratings = {}
     self_evaluation = {}
+    friction_events = []
+    terminal_acceptance = {"score": "unsure", "reason": "not provided"}
+    overall_satisfaction = {"score": "unsure", "reason": "not provided"}
+
+    def binary_score(raw: object) -> tuple[bool, int | str | None]:
+        if isinstance(raw, bool):
+            return True, int(raw)
+        if isinstance(raw, (int, float)) and raw in (0, 1):
+            return True, int(raw)
+        value = str(raw).strip().lower()
+        if value in {"0", "1"}:
+            return True, int(value)
+        if value == "unsure":
+            return True, "unsure"
+        return False, None
+
     candidates = []
     for m in re.finditer(r"```(?:json)?\s*(.*?)```", text, re.DOTALL | re.IGNORECASE):
         candidates.append(m.group(1).strip())
@@ -983,38 +1274,158 @@ def parse_verdict(text: str, rubric: list[dict]) -> dict:
                     for k, v in raw_self_eval.items()
                     if v is not None
                 }
+            raw_friction = obj.get("friction_events")
+            if isinstance(raw_friction, list):
+                for event in raw_friction[:20]:
+                    if not isinstance(event, dict):
+                        continue
+                    friction_events.append(
+                        {
+                            "turn": event.get("turn"),
+                            "type": str(event.get("type", ""))[:100],
+                            "evidence": str(event.get("evidence", ""))[:300],
+                        }
+                    )
+            raw_terminal = obj.get("terminal_acceptance")
+            if isinstance(raw_terminal, dict):
+                valid, score = binary_score(raw_terminal.get("score"))
+                if valid:
+                    terminal_acceptance = {
+                        "score": score,
+                        "reason": str(raw_terminal.get("reason", ""))[:300],
+                    }
+            raw_overall = obj.get("overall_satisfaction")
+            if isinstance(raw_overall, dict):
+                valid, score = binary_score(raw_overall.get("score"))
+                if valid:
+                    overall_satisfaction = {
+                        "score": score,
+                        "reason": str(raw_overall.get("reason", ""))[:300],
+                    }
             d = obj.get("ratings", {})
             for q in rubric:
                 cell = d.get(q["key"], {})
                 sc = cell.get("score") if isinstance(cell, dict) else cell
-                if sc is not None:
-                    ratings[q["key"]] = {"score": max(1, min(5, int(round(float(sc))))),
-                                         "reason": str(cell.get("reason", ""))[:200] if isinstance(cell, dict) else "",
-                                         "weight": float(q.get("weight", 1.0) or 1.0)}
+                valid, score = binary_score(sc)
+                if valid:
+                    evidence_turns = []
+                    if isinstance(cell, dict) and isinstance(cell.get("evidence_turns"), list):
+                        evidence_turns = [
+                            int(turn)
+                            for turn in cell["evidence_turns"]
+                            if isinstance(turn, int) and turn >= 0
+                        ][:20]
+                    ratings[q["key"]] = {
+                        "score": score,
+                        "reason": (
+                            str(cell.get("reason", ""))[:300]
+                            if isinstance(cell, dict)
+                            else ""
+                        ),
+                        "evidence_turns": evidence_turns,
+                        "weight": float(q.get("weight", 1.0) or 1.0),
+                    }
             if ratings:
                 break
         except Exception:
             pass
     if not ratings:
-        return {"ratings": {}, "reward": 0.0, "overall_1to5": None,
-                "self_evaluation": self_evaluation,
-                "summary": "(unparsed) " + text[:160]}
-    total_weight = sum(float(v.get("weight", 1.0) or 1.0) for v in ratings.values())
-    avg5 = (
-        sum(v["score"] * float(v.get("weight", 1.0) or 1.0) for v in ratings.values())
-        / total_weight
-        if total_weight
-        else sum(v["score"] for v in ratings.values()) / len(ratings)
+        return {
+            "ratings": {},
+            "reward": None,
+            "trajectory_experience_score": None,
+            "perceived_task_completion_score": None,
+            "overall_satisfaction_score": overall_satisfaction["score"],
+            "terminal_acceptance_score": terminal_acceptance["score"],
+            "decision_coverage": 0.0,
+            "self_evaluation": self_evaluation,
+            "friction_events": friction_events,
+            "overall_satisfaction": overall_satisfaction,
+            "terminal_acceptance": terminal_acceptance,
+            "summary": "(unparsed) " + text[:160],
+        }
+    for q in rubric:
+        if q["key"] in ratings:
+            continue
+        ratings[q["key"]] = {
+            "score": "unsure",
+            "reason": "judge omitted this applicable rubric",
+            "evidence_turns": [],
+            "weight": float(q.get("weight", 1.0) or 1.0),
+        }
+    decided = {
+        key: value for key, value in ratings.items() if value["score"] in (0, 1)
+    }
+    total_weight = sum(
+        float(value.get("weight", 1.0) or 1.0) for value in decided.values()
     )
-    reward = round((avg5 - 1) / 4, 3)            # 1-5 -> 0-1
+    reward = (
+        round(
+            sum(
+                int(value["score"]) * float(value.get("weight", 1.0) or 1.0)
+                for value in decided.values()
+            )
+            / total_weight,
+            3,
+        )
+        if total_weight
+        else None
+    )
+    coverage = round(len(decided) / len(ratings), 3) if ratings else 0.0
     summary = "; ".join(f"{k}={v['score']}" for k, v in ratings.items())
     return {
         "ratings": ratings,
         "reward": reward,
-        "overall_1to5": round(avg5, 2),
+        "trajectory_experience_score": reward,
+        "perceived_task_completion_score": (
+            ratings.get("perceived_task_completion", {}).get("score")
+        ),
+        "overall_satisfaction_score": overall_satisfaction["score"],
+        "terminal_acceptance_score": terminal_acceptance["score"],
+        "decision_coverage": coverage,
         "self_evaluation": self_evaluation,
+        "friction_events": friction_events,
+        "overall_satisfaction": overall_satisfaction,
+        "terminal_acceptance": terminal_acceptance,
         "summary": summary,
     }
+
+
+def exclude_truncated_verdict(verdict: dict, interaction_state: dict) -> dict:
+    """Keep judge diagnostics but exclude harness-truncated trials from aggregates."""
+    verdict["truncated"] = bool(interaction_state.get("truncated"))
+    if not verdict["truncated"]:
+        verdict["evaluation_eligible"] = True
+        verdict["evaluation_exclusion_reason"] = None
+        return verdict
+
+    verdict["diagnostic_trajectory_experience_score"] = verdict.get(
+        "trajectory_experience_score"
+    )
+    verdict["diagnostic_perceived_task_completion_score"] = verdict.get(
+        "perceived_task_completion_score"
+    )
+    verdict["diagnostic_overall_satisfaction"] = verdict.get(
+        "overall_satisfaction"
+    )
+    verdict["diagnostic_terminal_acceptance"] = verdict.get("terminal_acceptance")
+    verdict["reward"] = None
+    verdict["trajectory_experience_score"] = None
+    verdict["perceived_task_completion_score"] = None
+    verdict["overall_satisfaction_score"] = None
+    verdict["overall_satisfaction"] = {
+        "score": "unsure",
+        "reason": "Excluded because the harness exhausted its turn budget with pending work.",
+    }
+    verdict["terminal_acceptance_score"] = None
+    verdict["terminal_acceptance"] = {
+        "score": "unsure",
+        "reason": "Excluded because the harness exhausted its turn budget with pending work.",
+    }
+    verdict["evaluation_eligible"] = False
+    verdict["evaluation_exclusion_reason"] = "truncated_turn_budget"
+    verdict["summary"] = f"excluded: truncated_turn_budget; {verdict.get('summary', '')}"
+    return verdict
 
 
 def write_reward(trial: Path, verdict: dict, grading: dict | None = None) -> None:
@@ -1031,7 +1442,35 @@ def write_reward(trial: Path, verdict: dict, grading: dict | None = None) -> Non
             vr["correctness_rewards"] = vr.get("rewards")
         vr["rewards"] = {"reward": verdict["reward"]}
         vr["satisfaction_reward"] = verdict["reward"]
-        vr["questionnaire"] = verdict.get("ratings", {})   # per-dimension 1-5 + reasons
+        vr["trajectory_experience_score"] = verdict.get("trajectory_experience_score")
+        vr["perceived_task_completion_score"] = verdict.get(
+            "perceived_task_completion_score"
+        )
+        vr["overall_satisfaction_score"] = verdict.get(
+            "overall_satisfaction_score"
+        )
+        vr["terminal_acceptance_score"] = verdict.get("terminal_acceptance_score")
+        vr["decision_coverage"] = verdict.get("decision_coverage")
+        vr["evaluation_eligible"] = verdict.get("evaluation_eligible", True)
+        vr["evaluation_exclusion_reason"] = verdict.get("evaluation_exclusion_reason")
+        vr["truncated"] = bool(verdict.get("truncated"))
+        vr["diagnostic_trajectory_experience_score"] = verdict.get(
+            "diagnostic_trajectory_experience_score"
+        )
+        vr["diagnostic_perceived_task_completion_score"] = verdict.get(
+            "diagnostic_perceived_task_completion_score"
+        )
+        vr["diagnostic_overall_satisfaction"] = verdict.get(
+            "diagnostic_overall_satisfaction"
+        )
+        vr["diagnostic_terminal_acceptance"] = verdict.get(
+            "diagnostic_terminal_acceptance"
+        )
+        vr["questionnaire_scale"] = ["0", "1", "unsure"]
+        vr["questionnaire"] = verdict.get("ratings", {})
+        vr["friction_events"] = verdict.get("friction_events", [])
+        vr["overall_satisfaction"] = verdict.get("overall_satisfaction", {})
+        vr["terminal_acceptance"] = verdict.get("terminal_acceptance", {})
         vr["self_evaluation"] = verdict.get("self_evaluation", {})
         if grading and grading.get("rubric"):
             vr["rubric"] = grading["rubric"]
@@ -1039,8 +1478,19 @@ def write_reward(trial: Path, verdict: dict, grading: dict | None = None) -> Non
         rj.write_text(json.dumps(res, indent=1))
     vdir = trial / "verifier"
     if vdir.exists():
-        (vdir / "reward.txt").write_text(f"{verdict['reward']}\n")
+        reward_text = (
+            f"{verdict['reward']}\n"
+            if verdict.get("reward") is not None
+            else "unsure\n"
+        )
+        (vdir / "reward.txt").write_text(reward_text)
         (vdir / "questionnaire.json").write_text(json.dumps(verdict.get("ratings", {}), indent=1))
+        (vdir / "friction_events.json").write_text(
+            json.dumps(verdict.get("friction_events", []), indent=1)
+        )
+        (vdir / "terminal_acceptance.json").write_text(
+            json.dumps(verdict.get("terminal_acceptance", {}), indent=1)
+        )
         (vdir / "self_evaluation.json").write_text(
             json.dumps(verdict.get("self_evaluation", {}), indent=1)
         )
@@ -1062,8 +1512,9 @@ def grade_trial(trial: Path, model: str, dry: bool) -> dict:
     dynamic = _dynamic_rubric_enabled()
     static_rubric_context = f"{_task_instruction_block(trial)}\n{issue_txt}"
     interaction_signal = f"{issue_txt}\n{convo}\n{diff_txt}\n{_rubric_signal_text(trial)}"
-    persona_salience = extract_persona_salience(persona_json, static_rubric_context, max_items=8)
+    persona_salience = extract_persona_salience(persona_json, static_rubric_context, max_items=3)
     salience_txt = format_salience_for_prompt(persona_salience)
+    interaction_state = _read_interaction_state(trial)
     if dynamic:
         rubric = load_rubric(
             trial,
@@ -1072,13 +1523,19 @@ def grade_trial(trial: Path, model: str, dry: bool) -> dict:
             diff_txt,
             True,
             salience=persona_salience,
+            interaction_state=interaction_state,
         )
-        signals = evaluation_signals(persona_json, interaction_signal, diff_txt)
-        rubric_mode = "persona_dynamic"
+        signals = evaluation_signals(
+            persona_json,
+            interaction_signal,
+            diff_txt,
+            interaction_state=interaction_state,
+        )
+        rubric_mode = "event_conditioned_binary"
     else:
         rubric = base_rubric
         signals = []
-        rubric_mode = "task_persona_static"
+        rubric_mode = "static_binary"
     if signals:
         signals_txt = "\n".join(
             f'  - {s["key"]}: {s["evidence"]} '
@@ -1086,7 +1543,7 @@ def grade_trial(trial: Path, model: str, dry: bool) -> dict:
             for s in signals
         )
     else:
-        signals_txt = "  - none; rubric dimensions were fixed before this interaction."
+        signals_txt = "  - none."
     questions = format_rubric_for_prompt(rubric)
     visible_evidence_rules = (
         "  - You are evaluating your own experience as the simulated user, not the hidden verifier result.\n"
@@ -1096,34 +1553,46 @@ def grade_trial(trial: Path, model: str, dry: bool) -> dict:
         "  - Correctness may improve satisfaction only when the visible interaction gave you enough confidence as this persona."
     )
     user = (f"YOUR PERSONA & SITUATION:\n{persona}\n\n"
-            f"TASK-SALIENT PERSONA TRAITS TO APPLY:\n{salience_txt}\n\n"
+            f"TASK-DOMAIN PERSONA CONTEXT:\n{salience_txt}\n\n"
             f"WHAT YOU ASKED FOR (issue):\n{issue_txt}\n\n"
             f"WHAT YOU SAW THE ASSISTANT DO (transcript):\n{convo}\n\n"
             f"HUMAN-VISIBLE CODE CHANGE EVIDENCE (git diff captured for you):\n{diff_txt}\n\n"
             f"HARNESS-DETECTED EVALUATION SIGNALS TO CONSIDER:\n{signals_txt}\n\n"
             f"VISIBLE-EVIDENCE RULES FOR THIS SELF-EVALUATION:\n{visible_evidence_rules}\n\n"
-            f"Fill out this persona-specific questionnaire as this user — rate each 1-5 "
-            f"with a one-line reason. This questionnaire is a static persona evaluation "
-            f"lens fixed before the interaction. It may use the task as context, but it "
-            f"is not a hidden correctness rubric and it does not need a task-specific "
-            f"dimension. Do not add, remove, merge, or reinterpret dimensions based on "
-            f"the trajectory. The weights are for aggregation only; still rate every "
-            f"question independently:\n"
+            f"Fill out this event-conditioned user-experience questionnaire. Score each "
+            f"listed rubric with exactly 1, 0, or \"unsure\" and a one-line reason: "
+            f"1 means visible evidence satisfies it, 0 means visible evidence does not, "
+            f"and \"unsure\" means evidence is genuinely insufficient or ambiguous. "
+            f"The listed conditional dimensions were generated only from opening "
+            f"boundaries and preferences activated by visible turn events. Do not add, "
+            f"remove, merge, or reinterpret dimensions. Cite relevant turn numbers. "
+            f"Weights are aggregation metadata only:\n"
             f"{questions}\n\n"
             "Also include a self_evaluation object that briefly explains your own "
-            "experience as this persona. Reply with strict JSON:\n"
+            "experience as this persona, a friction_events list, a separate overall "
+            "satisfaction judgment, and a separate terminal acceptance judgment. "
+            "For overall_satisfaction, answer whether you are satisfied with the "
+            "interaction as a whole; do not reduce it to task completion, correctness, "
+            "or acceptance. Reply with strict JSON:\n"
             '{"self_evaluation": {"persona_priorities": "...", '
             '"satisfied_by": "...", "friction_or_unmet_needs": "...", '
-            '"correctness_vs_satisfaction": "..."}, '
-            '"ratings": {"<key>": {"score": 1-5, "reason": "..."}}}.')
+            '"correctness_vs_satisfaction": "..."}, "friction_events": '
+            '[{"turn": 1, "type": "...", "evidence": "..."}], '
+            '"overall_satisfaction": {"score": 0|1|"unsure", "reason": "..."}, '
+            '"terminal_acceptance": {"score": 0|1|"unsure", "reason": "..."}, '
+            '"ratings": {"<key>": {"score": 0|1|"unsure", "reason": "...", '
+            '"evidence_turns": [1, 2]}}}.')
     if dry:
         return {"trial": trial.name, "reward": None, "summary": "(dry-run)",
                 "rubric": [{"key": q["key"], "weight": q.get("weight", 1.0), "source": q.get("source")} for q in rubric],
                 "persona_salience": persona_salience,
                 "visible_evidence_rules": visible_evidence_rules,
-                "rubric_mode": rubric_mode}
+                "rubric_mode": rubric_mode,
+                "questionnaire_scale": [0, 1, "unsure"],
+                "interaction_state": interaction_state}
     out = call_capi(model, JUDGE_SYS, user)
     v = parse_verdict(out["text"], rubric)
+    v = exclude_truncated_verdict(v, interaction_state)
     # persist the full grading process for the viewer: what the judge was asked + its raw reply
     grading = {"role": "same_simulated_user_satisfaction_feedback",
                "model": model, "system": JUDGE_SYS, "prompt": user,
@@ -1131,7 +1600,9 @@ def grade_trial(trial: Path, model: str, dry: bool) -> dict:
                "rubric_mode": rubric_mode,
                "persona_salience": persona_salience,
                "visible_evidence_rules": visible_evidence_rules,
-               "evaluation_signals": signals}
+               "evaluation_signals": signals,
+               "interaction_state": interaction_state,
+               "questionnaire_scale": [0, 1, "unsure"]}
     write_reward(trial, v, grading)
     return {"trial": trial.name, **v}
 
@@ -1147,7 +1618,7 @@ def main():
     ap = argparse.ArgumentParser(
         description="evaluate a job by a simulated-user satisfaction QUESTIONNAIRE (per-task rubric)")
     ap.add_argument("job_dir", nargs="?", default=None)
-    ap.add_argument("--model", default="copilot:auto")
+    ap.add_argument("--model", default="claude-code:claude-opus-4-8")
     ap.add_argument("--dry-run", action="store_true", help="don't call CAPI / don't write rewards")
     args = ap.parse_args()
 
@@ -1159,10 +1630,18 @@ def main():
     print(f"job: {job}")
     for t in sorted(trials):
         v = grade_trial(t, args.model, args.dry_run)
-        if v.get("reward") is None:
+        if args.dry_run:
             print(f"  {t.name:<42} DRY    rubric={v.get('rubric')}")
+        elif v.get("reward") is None:
+            print(
+                f"  {t.name:<42} reward=unsure "
+                f"coverage={v.get('decision_coverage', 0):.1%}  {v['summary']}"
+            )
         else:
-            print(f"  {t.name:<42} reward={v['reward']:<5} ({v.get('overall_1to5')}/5)  {v['summary']}")
+            print(
+                f"  {t.name:<42} reward={v['reward']:<5} "
+                f"coverage={v.get('decision_coverage', 0):.1%}  {v['summary']}"
+            )
 
 
 if __name__ == "__main__":

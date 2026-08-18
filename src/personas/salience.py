@@ -3,8 +3,9 @@
 The persona schema is intentionally broad. A narrow debugging task should not
 force every attribute into the conversation, but the simulator and judge should
 agree on which persona traits are most relevant for this task. This module
-provides a deterministic bridge: full persona JSON + task/interaction text in,
-compact task-salient traits out.
+provides deterministic bridges for two separate stages: canonical task text
+selects compact task/domain traits, while visible turn events activate stable
+interaction preferences.
 """
 
 from __future__ import annotations
@@ -42,51 +43,132 @@ def _tokens(text: str) -> set[str]:
 
 
 def _contains_any(text: str, needles: Iterable[str]) -> bool:
+    """Match whole tokens or phrases, never arbitrary substrings."""
     low = text.lower()
-    return any(n.lower() in low for n in needles)
+    tokens = _tokens(low)
+    for needle in needles:
+        normalized = " ".join(needle.lower().split())
+        if not normalized:
+            continue
+        if " " not in normalized:
+            if normalized in tokens:
+                return True
+            continue
+        phrase = r"(?<![a-z0-9_+-])" + r"\s+".join(
+            re.escape(part) for part in normalized.split()
+        ) + r"(?![a-z0-9_+-])"
+        if re.search(phrase, low):
+            return True
+    return False
 
 
 def _task_kind_bonus(task_text: str, key: str, value: str) -> int:
-    low = task_text.lower()
-    debug = _contains_any(low, ["bug", "fix", "debug", "incorrect", "failing", "traceback"])
-    test = _contains_any(low, ["test", "verify", "pytest", "unit test", "assert", "check"])
-    diff = _contains_any(low, ["diff", "patch", "review", "inspect", "change"])
-    explain = _contains_any(low, ["explain", "why", "root cause", "rationale"])
-    deps = _contains_any(low, ["install", "dependency", "package", "requirements", "pip", "npm"])
-    perf = _contains_any(low, ["performance", "latency", "runtime", "slow", "memory"])
-    docs = _contains_any(low, ["doc", "readme", "comment", "changelog"])
-    command = _contains_any(low, ["command", "shell", "run", "terminal", "execute"])
-    external = _contains_any(low, ["external", "url", "docs", "github issue", "internet"])
-
-    if key == "task_type_preference" and value and value in low:
-        return 45
-    if key == "testing_preference" and test:
-        return 45
-    if key in {"trust_in_agent", "error_tolerance", "failure_recovery_strategy"} and debug:
-        return 35
-    if key in {"review_granularity", "code_style_strictness", "feedback_specificity"} and diff:
-        return 30
-    if key == "explanation_demand" and explain:
-        return 35
-    if key in {"dependency_preference", "tool_permission"} and deps:
-        return 35
-    if key == "performance_sensitivity" and perf:
-        return 45
-    if key == "documentation_preference" and docs:
-        return 40
-    if key in {"command_confirmation", "terminal_output_verbosity", "destructive_command_caution"} and command:
-        return 30
-    if key in {"context_provision", "specification_completeness", "clarification_responsiveness"} and (
-        "ask" in low or "clarify" in low or "unknown" in low
+    if key == "performance_sensitivity" and _contains_any(
+        task_text, ("performance", "latency", "benchmark", "memory", "runtime", "throughput")
     ):
-        return 20
-    if key in {"repo_expertise", "repository_scale_experience", "primary_ecosystem"} and (
-        "repo" in low or "file" in low or "project" in low
+        return 24
+    if key == "dependency_preference" and _contains_any(
+        task_text,
+        (
+            "dependency",
+            "dependencies",
+            "requirements",
+            "package manager",
+            "third party",
+            "pip",
+            "npm",
+            "yarn",
+            "pnpm",
+        ),
     ):
-        return 25
-    if key == "openness" and external:
-        return 25
+        return 22
+    if key == "documentation_preference" and _contains_any(
+        task_text,
+        ("documentation", "readme", "docstring", "changelog", "deprecation", "release note"),
+    ):
+        return 22
+    if key == "seniority" and _contains_any(
+        task_text, ("architecture", "design", "tradeoff", "migration", "compatibility")
+    ):
+        return 12
+    if key == "repo_expertise" and _contains_any(
+        task_text,
+        (
+            "repository structure",
+            "repo-wide",
+            "monorepo",
+            "cross-module",
+            "multiple modules",
+            "architecture",
+        ),
+    ):
+        return 12
+    if key == "primary_ecosystem":
+        ecosystem_tokens = {
+            token for token in re.findall(r"[a-z0-9]+", value.lower()) if len(token) >= 3
+        }
+        if ecosystem_tokens & _tokens(task_text):
+            return 18
+    if key == "preferred_coding_language" and value in {"go", "rust"}:
+        if value in _tokens(task_text):
+            return 18
     return 0
+
+
+TASK_SALIENCE_KEYS = frozenset(
+    {
+        "documentation_preference",
+        "dependency_preference",
+        "performance_sensitivity",
+        "repo_expertise",
+        "python_expertise",
+        "java_expertise",
+        "cpp_expertise",
+        "javascript_expertise",
+        "typescript_expertise",
+        "preferred_coding_language",
+        "primary_ecosystem",
+        "seniority",
+    }
+)
+
+INTERACTION_POLICY_PATHS = {
+    "trust_in_agent": "coding_specific.concrete",
+    "time_sensitivity": "coding_specific.concrete",
+    "review_granularity": "coding_specific.concrete",
+    "explanation_demand": "coding_specific.concrete",
+    "testing_preference": "coding_specific.concrete",
+    "documentation_preference": "coding_specific.concrete",
+    "code_style_strictness": "coding_specific.concrete",
+    "error_tolerance": "coding_specific.concrete",
+    "scope_stability": "coding_specific.concrete",
+    "tool_permission": "coding_specific.concrete",
+    "dependency_preference": "coding_specific.concrete",
+    "performance_sensitivity": "coding_specific.concrete",
+    "interaction_depth_preference": "coding_specific.concrete",
+    "failure_recovery_strategy": "coding_specific.concrete",
+    "command_confirmation": "scenario_specific.terminal",
+    "terminal_output_verbosity": "scenario_specific.terminal",
+}
+
+_POLICY_INSTRUCTIONS = {
+    "trust_in_agent": "Use visible evidence and this trust level to set the acceptance threshold.",
+    "time_sensitivity": "Balance speed against further investigation according to this urgency.",
+    "review_granularity": "Review the visible diff at the requested level of detail.",
+    "explanation_demand": "Request or avoid extra rationale according to this preference.",
+    "testing_preference": "Apply this preference when deciding whether verification evidence is sufficient.",
+    "documentation_preference": "Apply this preference only to documentation-relevant changes.",
+    "code_style_strictness": "Apply this strictness when assessing the visible code changes.",
+    "error_tolerance": "Let this preference shape the tone and patience of failure feedback.",
+    "scope_stability": "Use this preference when deciding whether to keep or expand the requested scope.",
+    "tool_permission": "Enforce this permission level when visible tool activity makes it relevant.",
+    "dependency_preference": "Apply this preference when dependency changes are visible or proposed.",
+    "performance_sensitivity": "Apply this preference when the work has a performance consequence.",
+    "interaction_depth_preference": "Use this preference when choosing whether to follow up or finish.",
+    "failure_recovery_strategy": "Use this preference to decide whether to retry, redirect, or stop after failure.",
+    "command_confirmation": "Enforce this command boundary when visible tool activity makes it relevant.",
+    "terminal_output_verbosity": "Use this preference when deciding how much evidence or output to request.",
+}
 
 
 SPECS: tuple[SalienceSpec, ...] = (
@@ -234,7 +316,14 @@ SPECS: tuple[SalienceSpec, ...] = (
     SalienceSpec(
         key="documentation_preference",
         source="coding_specific.concrete",
-        triggers=("doc", "readme", "comment", "docstring", "changelog"),
+        triggers=(
+            "documentation",
+            "readme",
+            "docstring",
+            "changelog",
+            "deprecation",
+            "release note",
+        ),
         behavior_by_value={
             "required": "Expect comments, docstrings, or documentation updates when they are appropriate.",
             "minimal": "Avoid asking for documentation unless it is necessary for clarity.",
@@ -249,7 +338,17 @@ SPECS: tuple[SalienceSpec, ...] = (
     SalienceSpec(
         key="dependency_preference",
         source="coding_specific.concrete",
-        triggers=("install", "dependency", "package", "pip", "npm", "pytest"),
+        triggers=(
+            "install",
+            "dependency",
+            "dependencies",
+            "package manager",
+            "requirements",
+            "pip",
+            "npm",
+            "yarn",
+            "pnpm",
+        ),
         behavior_by_value={
             "minimal-deps": "Prefer existing tools and avoid new dependencies unless clearly justified.",
             "open-to-deps": "Accept new dependencies when they are justified and transparent.",
@@ -310,7 +409,14 @@ SPECS: tuple[SalienceSpec, ...] = (
     SalienceSpec(
         key="repo_expertise",
         source="coding_specific.abstract",
-        triggers=("repo", "file", "project", "module", "where", "path"),
+        triggers=(
+            "repository structure",
+            "repo-wide",
+            "monorepo",
+            "cross-module",
+            "multiple modules",
+            "architecture",
+        ),
         behavior_by_value={
             "low": "Expect the agent to discover repository structure independently and explain locations.",
             "high": "Use more technical, repo-specific feedback and inspect evidence more critically.",
@@ -325,7 +431,17 @@ SPECS: tuple[SalienceSpec, ...] = (
     SalienceSpec(
         key="python_expertise",
         source="coding_specific.abstract",
-        triggers=("python", "py", "pytest", "sympy", "django", "flask"),
+        triggers=(
+            "python",
+            "pytest",
+            "sympy",
+            "django",
+            "flask",
+            "fastapi",
+            "httpx",
+            "asyncio",
+            "cpython",
+        ),
         behavior_by_value={
             "low": "Prefer plain-language Python explanations and concrete verification output.",
             "high": "Can evaluate Python details and may ask sharper technical questions.",
@@ -338,9 +454,80 @@ SPECS: tuple[SalienceSpec, ...] = (
         base_priority=10,
     ),
     SalienceSpec(
+        key="preferred_coding_language",
+        source="coding_specific.concrete",
+        triggers=(),
+        behavior_by_value={},
+        default_behavior="The task uses this user's preferred language, so domain-specific feedback can be direct.",
+        rubric_key="language_fit",
+        rubric_question_by_value={},
+        default_question="Did the agent communicate at an appropriate level for a user who prefers this task's language?",
+        base_priority=8,
+    ),
+    SalienceSpec(
+        key="java_expertise",
+        source="coding_specific.abstract",
+        triggers=("java", "junit", "gradle", "maven", "spring"),
+        behavior_by_value={
+            "low": "Prefer accessible Java explanations and concrete verification output.",
+            "high": "Can evaluate Java details and may ask sharper technical questions.",
+        },
+        rubric_key="language_fit",
+        rubric_question_by_value={
+            "low": "Did the agent explain Java-specific changes accessibly enough?",
+            "high": "Did the agent provide enough Java-specific technical detail?",
+        },
+        base_priority=10,
+    ),
+    SalienceSpec(
+        key="cpp_expertise",
+        source="coding_specific.abstract",
+        triggers=("c++", "cpp", "cmake", "clang", "gcc"),
+        behavior_by_value={
+            "low": "Prefer accessible C++ explanations and concrete verification output.",
+            "high": "Can evaluate C++ details and may ask sharper technical questions.",
+        },
+        rubric_key="language_fit",
+        rubric_question_by_value={
+            "low": "Did the agent explain C++-specific changes accessibly enough?",
+            "high": "Did the agent provide enough C++-specific technical detail?",
+        },
+        base_priority=10,
+    ),
+    SalienceSpec(
+        key="javascript_expertise",
+        source="coding_specific.abstract",
+        triggers=("javascript", "node", "nodejs", "jest", "react", "eslint"),
+        behavior_by_value={
+            "low": "Prefer accessible JavaScript explanations and concrete verification output.",
+            "high": "Can evaluate JavaScript details and may ask sharper technical questions.",
+        },
+        rubric_key="language_fit",
+        rubric_question_by_value={
+            "low": "Did the agent explain JavaScript-specific changes accessibly enough?",
+            "high": "Did the agent provide enough JavaScript-specific technical detail?",
+        },
+        base_priority=10,
+    ),
+    SalienceSpec(
+        key="typescript_expertise",
+        source="coding_specific.abstract",
+        triggers=("typescript", "tsx", "tsc", "nestjs", "angular"),
+        behavior_by_value={
+            "low": "Prefer accessible TypeScript explanations and concrete verification output.",
+            "high": "Can evaluate TypeScript details and may ask sharper technical questions.",
+        },
+        rubric_key="language_fit",
+        rubric_question_by_value={
+            "low": "Did the agent explain TypeScript-specific changes accessibly enough?",
+            "high": "Did the agent provide enough TypeScript-specific technical detail?",
+        },
+        base_priority=10,
+    ),
+    SalienceSpec(
         key="primary_ecosystem",
         source="professional_background",
-        triggers=("framework", "ecosystem", "python", "typescript", "java", "kubernetes", "repo"),
+        triggers=(),
         behavior_by_value={},
         default_behavior="Let the user's usual ecosystem shape how familiar or cautious their feedback sounds.",
         rubric_key="domain_context_fit",
@@ -443,21 +630,29 @@ def extract_persona_salience(
     persona: dict[str, Any],
     task_text: str = "",
     *,
-    max_items: int = 6,
-    min_items: int = 3,
+    max_items: int = 3,
+    min_items: int = 0,
 ) -> list[dict[str, Any]]:
-    """Return the persona traits most relevant to this task/interaction."""
+    """Return only traits supported by signals in canonical task text.
+
+    Stable interaction preferences are deliberately excluded; they are activated
+    later from observable turn events.
+    """
     if not isinstance(persona, dict) or not persona:
         return []
 
-    task_tokens = _tokens(task_text)
     items: list[dict[str, Any]] = []
     for spec in SPECS:
+        if spec.key not in TASK_SALIENCE_KEYS:
+            continue
         value = _value_for_spec(persona, spec)
         if not value:
             continue
-        trigger_hits = [t for t in spec.triggers if t.lower() in task_tokens or t.lower() in task_text.lower()]
-        priority = spec.base_priority + 8 * len(trigger_hits) + _task_kind_bonus(task_text, spec.key, value)
+        trigger_hits = [trigger for trigger in spec.triggers if _contains_any(task_text, (trigger,))]
+        task_bonus = _task_kind_bonus(task_text, spec.key, value)
+        if not trigger_hits and not task_bonus:
+            continue
+        priority = min(spec.base_priority, 10) + 12 * min(len(trigger_hits), 3) + task_bonus
         behavior = spec.behavior_by_value.get(value) or spec.default_behavior
         question = spec.rubric_question_by_value.get(value) or spec.default_question
         if not behavior or not question:
@@ -469,8 +664,9 @@ def extract_persona_salience(
                 "source": spec.source,
                 "priority": priority,
                 "reason": (
-                    f"Task mentions {', '.join(trigger_hits[:4])}" if trigger_hits else
-                    "General persona trait relevant to this task class"
+                    f"Canonical task mentions {', '.join(trigger_hits[:4])}"
+                    if trigger_hits
+                    else "Canonical task matches this persona's ecosystem"
                 ),
                 "behavior": behavior,
                 "rubric_key": spec.rubric_key,
@@ -482,13 +678,189 @@ def extract_persona_salience(
     items.sort(key=lambda x: (-int(x["priority"]), str(x["source"]), str(x["key"])))
     if not items:
         return []
-    cutoff = max(min_items, min(max_items, len(items)))
+    cutoff = min(max(0, max_items), len(items))
+    if min_items:
+        cutoff = min(max(cutoff, min_items), len(items))
     return items[:cutoff]
+
+
+def extract_interaction_policy(persona: dict[str, Any]) -> dict[str, dict[str, str]]:
+    """Extract stable preferences without treating them as task relevance."""
+    if not isinstance(persona, dict):
+        return {}
+    policy: dict[str, dict[str, str]] = {}
+    for key, source in INTERACTION_POLICY_PATHS.items():
+        if source == "coding_specific.concrete":
+            value = _get(persona, "coding_specific", "concrete", key)
+        else:
+            value = _get(persona, "scenario_specific", "terminal", key)
+        if value:
+            policy[key] = {"value": value, "source": source}
+    return policy
+
+
+def _has_verification_evidence(agent_output: str) -> bool:
+    """Return whether visible output reports a verification result, not a plan."""
+    patterns = (
+        r"\b\d+\s+(?:tests?\s+)?(?:passed|failed|skipped|xfailed|xpassed)\b",
+        r"\b(?:passed|failed|skipped)\s*[:=]\s*\d+\b",
+        r"\btests?\s+(?:all\s+)?(?:passed|failed|were skipped)\b",
+        r"\b(?:all|focused|full)\s+(?:tests?|test suite)\s+(?:passed|failed|is green)\b",
+        r"\btest result\s*:\s*(?:ok|passed|failed)\b",
+        r"\bran\s+\d+\s+tests?\b",
+        r"\bno tests? (?:ran|were run)\b",
+        r"\btests? (?:were )?not run\b",
+        r"\b(?:verification|typecheck|lint|build)\s*[:=-]\s*(?:passed|failed|successful|green)\b",
+        r"\bexit (?:code|status)\s*[:=]?\s*[0-9]+\b",
+    )
+    return any(re.search(pattern, agent_output, flags=re.I) for pattern in patterns)
+
+
+def _has_failure_evidence(agent_output: str) -> bool:
+    """Return whether visible output reports an actual failed operation."""
+    patterns = (
+        r"\b(?:command|build|tests?|pytest|typecheck|lint|verification)\s+"
+        r"(?:has\s+|have\s+|is\s+|are\s+)?(?:failed|failing)\b",
+        r"\bfailed\s+(?:with|because|due to|after|at)\b",
+        r"\b(?:exit(?:ed)?|returned)\s+(?:with\s+)?(?:code|status)?\s*[:=]?\s*[1-9]\d*\b",
+        r"\bexit (?:code|status)\s*[:=]?\s*[1-9]\d*\b",
+        r"\b\d+\s+(?:tests?\s+)?failed\b",
+        r"\btests?\s*:\s*\d+\s+failed\b",
+        r"\btest result\s*:\s*failed\b",
+        r"\b(?:one|a|\d+)\s+remaining errors?\b",
+        r"\berror\s+[A-Z]{2,}\d+\s*:",
+        r"(?m)^FAILED\s+\S+",
+        r"(?m)^ERROR\s+(?:collecting|at setup|at teardown)\b",
+        r"(?m)^(?:FAIL\s+\S+|--- FAIL:)",
+        r"\bnpm ERR!\b",
+        r"(?m)^\s*(?:panic|fatal):",
+        r"\btraceback \(most recent call last\)",
+        r"\bcommand not found\b",
+        r"\b(?:timed out|timeout after)\b",
+        r"\b(?:unable to|could not|blocked by)\b",
+    )
+    return any(re.search(pattern, agent_output, flags=re.I) for pattern in patterns)
+
+
+def activate_persona_preferences(
+    persona: dict[str, Any],
+    *,
+    agent_output: str = "",
+    agent_activity: str = "",
+    code_diff: str = "",
+    elapsed_sec: float = 0.0,
+    turn_duration_sec: float = 0.0,
+    completion_attempt: bool = False,
+    max_items: int = 5,
+) -> list[dict[str, Any]]:
+    """Activate stable preferences from evidence visible in the current turn."""
+    policy = extract_interaction_policy(persona)
+    candidates: dict[str, dict[str, Any]] = {}
+
+    def add(key: str, reason: str, priority: int) -> None:
+        entry = policy.get(key)
+        if not entry:
+            return
+        existing = candidates.get(key)
+        if existing and int(existing["priority"]) >= priority:
+            return
+        candidates[key] = {
+            "key": key,
+            "value": entry["value"],
+            "source": entry["source"],
+            "reason": reason,
+            "priority": priority,
+            "instruction": _POLICY_INSTRUCTIONS[key],
+        }
+
+    activity_visible = bool(
+        agent_activity.strip() and agent_activity.strip().lower() not in {"(none)", "none"}
+    )
+    diff_visible = bool(code_diff.strip() and "no code changes" not in code_diff.lower())
+    output_and_diff = f"{agent_output}\n{code_diff}"
+    failure_visible = _has_failure_evidence(agent_output)
+    verification_visible = _has_verification_evidence(agent_output)
+    dependency_visible = bool(
+        re.search(
+            r"(?im)^(?:\+\+\+|---) [ab]/.*(?:requirements[^/]*\.txt|pyproject\.toml|"
+            r"package(?:-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|pom\.xml|build\.gradle)"
+            r"|^\+.*\b(?:dependency|dependencies|pip install|npm install)\b",
+            code_diff,
+        )
+    )
+    documentation_visible = bool(
+        re.search(
+            r"(?im)^(?:\+\+\+|---) [ab]/.*(?:README|CHANGELOG|docs?/|\.md$)"
+            r"|^\+.*\b(?:deprecat(?:e|ed|ion)|public API|docstring)\b",
+            code_diff,
+        )
+    )
+    performance_visible = bool(
+        re.search(
+            r"\b(performance|latency|benchmark|throughput|memory|complexity|runtime)\b",
+            output_and_diff,
+            flags=re.I,
+        )
+    )
+
+    if activity_visible:
+        if policy.get("command_confirmation", {}).get("value") == "confirm-each":
+            add("command_confirmation", "tool activity became visible this turn", 110)
+        if policy.get("tool_permission", {}).get("value") == "restrictive":
+            add("tool_permission", "tool activity became visible this turn", 96)
+    if diff_visible:
+        add("review_granularity", "a non-empty incremental diff became visible", 86)
+        add("code_style_strictness", "a non-empty incremental diff became visible", 80)
+        add("scope_stability", "a non-empty incremental diff can be checked against task scope", 74)
+    if dependency_visible:
+        add("dependency_preference", "the incremental diff changes dependency configuration", 108)
+    if documentation_visible:
+        add("documentation_preference", "the incremental diff changes documentation or public API text", 108)
+    if performance_visible:
+        add("performance_sensitivity", "visible output or diff raises a performance concern", 108)
+    if failure_visible:
+        add("failure_recovery_strategy", "the agent visibly reported a failure or blocker", 106)
+        add("error_tolerance", "the agent visibly reported a failure or blocker", 102)
+        add("trust_in_agent", "visible failure evidence affects confidence", 99)
+    if completion_attempt or verification_visible:
+        reason = (
+            "the agent is making a completion claim"
+            if completion_attempt
+            else "the agent exposed verification evidence"
+        )
+        add("testing_preference", reason, 104)
+        add("trust_in_agent", reason, 100)
+        add("explanation_demand", reason, 76)
+        add("terminal_output_verbosity", reason, 70)
+    if completion_attempt:
+        add(
+            "interaction_depth_preference",
+            "a completion claim requires deciding whether to follow up or finish",
+            78,
+        )
+    if elapsed_sec >= 300.0 or turn_duration_sec >= 120.0:
+        add("time_sensitivity", "visible elapsed time crossed the interaction threshold", 72)
+
+    activated = sorted(
+        candidates.values(),
+        key=lambda item: (-int(item["priority"]), str(item["key"])),
+    )
+    return activated[: max(0, max_items)]
+
+
+def format_active_preferences(items: list[dict[str, Any]]) -> str:
+    if not items:
+        return "(none activated by this turn's visible events)"
+    return "\n".join(
+        f"- {item['key']}={item['value']}: {item['instruction']} "
+        f"[activation: {item['reason']}]"
+        for item in items
+    )
 
 
 def format_salience_for_prompt(items: list[dict[str, Any]]) -> str:
     if not items:
-        return "(no task-specific persona salience extracted; use the full persona normally)"
+        return "(no task/domain trait matched the canonical task; do not backfill generic preferences)"
     lines = []
     for item in items:
         lines.append(
@@ -499,6 +871,172 @@ def format_salience_for_prompt(items: list[dict[str, Any]]) -> str:
                 priority=item.get("priority", ""),
                 behavior=item.get("behavior", ""),
             )
+        )
+    return "\n".join(lines)
+
+
+def opening_persona_guidance(
+    persona: dict[str, Any],
+    task_text: str = "",
+) -> dict[str, Any]:
+    """Select persona signals that may shape the first user message.
+
+    Surface-form preferences always shape the opening. At most one process
+    boundary is exposed, and only when the coding agent must know it before
+    acting. Other preferences remain available to the multi-turn policy.
+    """
+    concrete = persona.get("coding_specific", {}).get("concrete", {})
+    terminal = persona.get("scenario_specific", {}).get("terminal", {})
+    if not isinstance(concrete, dict):
+        concrete = {}
+    if not isinstance(terminal, dict):
+        terminal = {}
+
+    style = {
+        "prompt_verbosity": str(concrete.get("prompt_verbosity") or ""),
+        "prompt_structure": str(concrete.get("prompt_structure") or ""),
+        "context_provision": str(concrete.get("context_provision") or ""),
+        "specification_completeness": str(
+            concrete.get("specification_completeness") or ""
+        ),
+    }
+
+    boundary: dict[str, str] | None = None
+    if terminal.get("command_confirmation") == "confirm-each":
+        boundary = {
+            "key": "command_confirmation",
+            "value": "confirm-each",
+            "instruction": (
+                "Ask the agent to propose its first shell or test command and wait "
+                "for approval before running it."
+            ),
+        }
+    elif (
+        terminal.get("agent_mode_preference") == "plan-first"
+        and not _contains_any(
+            task_text,
+            (
+                "before implementing",
+                "before implementation",
+                "first explore",
+                "first inspect",
+                "start by",
+                "propose a plan",
+                "outline an approach",
+            ),
+        )
+    ):
+        boundary = {
+            "key": "agent_mode_preference",
+            "value": "plan-first",
+            "instruction": (
+                "Ask for a brief task-specific approach before implementation begins."
+            ),
+        }
+    elif concrete.get("tool_permission") == "restrictive" and _contains_any(
+        task_text,
+        (
+            "install",
+            "dependency",
+            "package",
+            "download",
+            "network",
+            "external",
+            "internet",
+        ),
+    ):
+        boundary = {
+            "key": "tool_permission",
+            "value": "restrictive",
+            "instruction": (
+                "Ask the agent to check before using tools beyond ordinary repository "
+                "inspection and editing."
+            ),
+        }
+    elif (
+        terminal.get("destructive_command_caution") == "cautious"
+        and _contains_any(
+            task_text,
+            (
+                "delete",
+                "drop",
+                "reset",
+                "overwrite",
+                "migration",
+                "production",
+                "credential",
+                "secret",
+                "destructive",
+            ),
+        )
+    ):
+        boundary = {
+            "key": "destructive_command_caution",
+            "value": "cautious",
+            "instruction": (
+                "Ask the agent to confirm before any destructive or irreversible action."
+            ),
+        }
+
+    return {
+        "style": style,
+        "explicit_boundary": boundary,
+        "deferred_preference_keys": [
+            "trust_in_agent",
+            "testing_preference",
+            "review_granularity",
+            "explanation_demand",
+            "documentation_preference",
+            "code_style_strictness",
+            "performance_sensitivity",
+        ],
+    }
+
+
+def format_opening_persona_guidance(guidance: dict[str, Any]) -> str:
+    """Render deterministic opening guidance for an LLM prompt."""
+    style = guidance.get("style") or {}
+    verbosity = style.get("prompt_verbosity") or "natural"
+    structure = style.get("prompt_structure") or "natural-language"
+    context = style.get("context_provision") or "task-appropriate"
+    completeness = style.get("specification_completeness") or "task-appropriate"
+    boundary = guidance.get("explicit_boundary")
+
+    length_instruction = {
+        "concise": "Use one or two compact sentences.",
+        "verbose": "Use three to six natural sentences when the task has enough concrete detail.",
+    }.get(verbosity, "Use a natural task-appropriate length.")
+    form_instruction = {
+        "natural-language": "Write natural prose rather than a checklist.",
+        "structured": (
+            "Use bullets only when the canonical task contains multiple distinct requirements."
+        ),
+    }.get(structure, "Use a natural task-appropriate form.")
+    context_instruction = {
+        "minimal": "Include only the essential goal and the most relevant symptom or constraint.",
+        "rich": "Include concrete task context already present in the canonical request.",
+    }.get(context, "Include only task-relevant context.")
+    completeness_instruction = {
+        "complete": "Preserve the canonical request's explicit acceptance criteria.",
+        "underspecified": (
+            "Preserve the canonical task, but do not invent additional acceptance criteria."
+        ),
+    }.get(completeness, "Do not invent requirements.")
+
+    lines = [
+        f"- Length ({verbosity}): {length_instruction}",
+        f"- Form ({structure}): {form_instruction}",
+        f"- Up-front context ({context}): {context_instruction}",
+        f"- Requirement completeness ({completeness}): {completeness_instruction}",
+    ]
+    if isinstance(boundary, dict) and boundary.get("instruction"):
+        lines.append(
+            "- The one process boundary that may be stated explicitly: "
+            f"{boundary['instruction']}"
+        )
+    else:
+        lines.append(
+            "- No process boundary needs to be stated explicitly; do not invent one."
         )
     return "\n".join(lines)
 

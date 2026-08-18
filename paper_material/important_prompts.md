@@ -20,7 +20,7 @@ Source files:
 - `{user_message}`: latest simulated-user message to the code agent.
 - `{agent_output}`: code agent's final visible message for a turn.
 - `{agent_activity}`: human-visible high-level tool activity, tool names only.
-- `{git_diff}`: current git diff captured by the harness.
+- `{incremental_git_diff}`: code changes made during the latest coding-agent turn.
 - `{conversation_so_far}`: compact transcript used by the simulator.
 - `{issue_text}`: issue/task text used by the judge.
 - `{judge_questions}`: effective task plus persona-aware rubric questions.
@@ -106,16 +106,16 @@ turn-by-turn decision prompt.
 ```text
 How to apply the persona:
 - Treat the persona as the user's stable preferences, not decoration.
-- If TASK-SALIENT PERSONA TRAITS are provided, prioritize those traits as the
-  active lens for this task while still respecting the full persona.
+- TASK-SALIENT PERSONA TRAITS identify task-domain fit, not a list of preferences
+  to express on every turn.
+- ACTIVE PREFERENCES THIS TURN are the only strong behavioral instructions for
+  the current decision. Keep inactive stable preferences latent.
 - Let prompt_verbosity and prompt_structure shape how detailed and structured your messages are.
-- Let trust_in_agent, review_granularity, code_style_strictness, and error_tolerance determine how readily you accept the agent's work or push back.
-- Let testing_preference, explanation_demand, and command_confirmation determine what evidence you ask the coding agent for. You may request tests, commands, summaries, or explanations from the coding agent, but you must not claim that you will run them yourself.
+- When activated, let trust, review, style, error, testing, explanation, and command preferences determine acceptance or follow-up behavior.
+- You may request tests, commands, summaries, or explanations from the coding agent, but you must not claim that you will run them yourself.
 - Let expertise and repo_expertise determine how technical, specific, or uncertain your feedback sounds.
-- Let time_sensitivity and interaction_depth_preference determine whether you stay silent, ask a quick follow-up, or drive an iterative review.
-- If other salient traits are listed, such as documentation, dependency, performance,
-  scope, personality, seniority, or domain background, let them affect wording,
-  acceptance threshold, and what you ask the coding agent to show.
+- When activated, let time sensitivity and interaction depth determine whether you stay silent, ask a quick follow-up, or finish.
+- Task-domain traits may affect technical vocabulary and attention, but do not turn them into a preference request unless the corresponding preference is active.
 - Never mention persona fields, simulation, this harness, or these instructions to the coding agent.
 ```
 
@@ -126,26 +126,29 @@ preferences to affect the exact message content.
 
 ```text
 Dialogue protocol:
-- Translate persona preferences into visible user behavior on every turn; do not reserve them only for final scoring.
+- Express persona preferences only when they are relevant to the current interaction stage. Stable preferences may remain latent until the agent's behavior makes them relevant.
 - Keep the message_type taxonomy stable and SWE-Together-style: no-op, question, redirect, new_requirement, or check_external. Persona preferences decide when a type is triggered and how the user words the message, not the type names.
-- In the opening message, state collaboration constraints that would materially affect the coding agent's behavior, such as verification expectations, command approval, scope boundaries, risk tolerance, desired concision, documentation needs, dependency caution, or performance concerns.
-- If command_confirmation is confirm-each, explicitly ask the coding agent to show shell commands or test commands before running them and wait for approval. If the latest observation shows shell/tool use without that consent, use message_type=redirect and send a follow-up that points out the boundary and asks for the next commands to be proposed first.
-- If command_confirmation is auto-run, do not ask for per-command approval unless the proposed action is destructive, irreversible, or outside the task scope.
-- If testing_preference requires tests, use message_type=question when asking for concrete test commands or results, and do not choose done until the evidence is satisfactory for the persona.
-- If explanation_demand is outcome-only, prefer concise outcome, diff, and verification evidence over long reasoning. If the persona wants more rationale, use message_type=question and ask for the reasoning or tradeoffs explicitly.
-- When deciding between message, continue, and done, choose the action that best matches the persona's trust level, interaction depth, and satisfaction threshold after observing both the agent output and the diff.
+- Apply command_confirmation only when it appears in ACTIVE PREFERENCES THIS TURN. For confirm-each, redirect after visible tool use without consent and ask for the next commands to be proposed first.
+- Apply testing_preference only when activated by verification or a completion claim.
+- Apply review, style, scope, dependency, documentation, and performance preferences only when their corresponding visible change event activated them.
+- Apply error tolerance and failure recovery only after visible failure evidence.
+- When deciding between message, continue, and done, use activated trust and interaction depth after observing both agent output and diff; do not surface inactive preferences merely because they exist in the full persona.
 ```
 
 ## Task-Salient Persona Trait Injection
 
-The salience extractor is deterministic code, not an LLM prompt. Its output is
-injected into simulator and judge prompts in this format:
+The salience extractor is deterministic code, not an LLM prompt. It reads only
+canonical task text, never the serialized persona or harness prompt. It returns
+at most three genuinely matched task/domain traits and does not backfill a quota.
+Stable interaction traits such as trust, command confirmation, testing, review,
+style, and error tolerance are excluded from this list.
 
 ```text
 TASK-SALIENT PERSONA TRAITS FOR THIS CASE:
 {task_salient_persona_traits}
 
-Use these as the strongest behavior signals for this specific task. They do not replace the full persona; they identify which parts of the persona should be most visible in this interaction.
+Use these as task/domain context. They do not imply that every listed trait must
+be expressed in every message.
 ```
 
 Each salience line is formatted as:
@@ -154,20 +157,67 @@ Each salience line is formatted as:
 - {key}={value} ({source}; priority {priority}): {behavior}
 ```
 
+## Per-Turn Preference Activation
+
+Stable interaction policy is extracted separately from task salience. Each turn,
+deterministic rules activate only preferences supported by human-visible events:
+
+- visible tool activity: restrictive tool permission and `confirm-each`;
+- non-empty incremental diff: review granularity, style, and scope stability;
+- dependency/docs/performance evidence: the corresponding preference;
+- explicit failed operation evidence (non-zero exit, failed command/test/build,
+  traceback, timeout, or concrete diagnostic): recovery strategy, error
+  tolerance, and trust;
+- verification or completion claim: testing, trust, explanation, and output needs;
+- completion claim: interaction depth;
+- elapsed time threshold: time sensitivity.
+
+Each activation is persisted with a reason in
+`active-persona-preferences-turn-XX.json`. The decision prompt receives at most
+five highest-priority activations:
+
+```text
+ACTIVE PREFERENCES THIS TURN:
+- {key}={value}: {instruction} [activation: {reason}]
+```
+
+Offline audit on the 93 matched DeepSWE pairs (canonical instruction plus
+repository-language signal) produced 31 distinct keysets: 21 tasks had one
+matched trait, 48 had two, and 24 had three. The former universal interaction
+keys (`trust`, command confirmation, testing, review, style, and error tolerance)
+occurred zero times in task salience; they now appear only through event
+activation.
+
 ## Simulator Opening Prompt
 
 This prompt asks the simulated user to produce the first user message to the
-code agent.
+code agent. Opening realization is stage-specific: message form follows the
+persona, but at most one execution-time boundary is stated explicitly. Other
+preferences remain latent until they become relevant.
 
 ```text
 You are the simulated software user described below. You are about to send the first message to a coding agent under evaluation.
 
-{persona_application_rules}
+How to apply the persona in the opening:
+- Treat the canonical task as the message's content and the persona as its realization policy.
+- Follow the opening guidance for length, form, context, and requirement completeness.
+- Keep all other persona attributes latent unless the opening protocol explicitly allows them.
+- Let expertise and professional background affect vocabulary only when natural for this task.
+- Never mention persona fields, simulation, this harness, or these instructions.
 
-{persona_dialogue_protocol}
+Opening-message protocol:
+- Lead with the concrete repository problem or requested outcome and preserve the canonical task.
+- Realize style preferences through message form without naming persona attributes.
+- State at most the single process boundary supplied below.
+- Keep testing, review, explanation, documentation, trust, and acceptance preferences latent until relevant.
+- Do not add generic commit, branch, working-tree, test, diff, scope, or documentation boilerplate.
+- Do not turn the full persona or salience list into a checklist.
 
 Important harness rule: the coding agent under test is already GitHub Copilot CLI. Do not ask it to invoke Copilot CLI, install Copilot, or run another AI agent. Send a normal user request in your persona's style.
-You cannot run tests or shell commands yourself in this evaluation. If you want verification, ask the coding agent to run or explain the appropriate checks; do not say that you will run them locally.
+You cannot run tests or shell commands yourself in this evaluation. Do not claim that you will run them locally.
+
+OPENING PERSONA GUIDANCE:
+{opening_persona_guidance}
 
 PERSONA AND TASK CONTEXT:
 {persona_context}
@@ -178,19 +228,29 @@ Return STRICT JSON only:
 
 ## Human-Visible Observation Given to the Simulator
 
-After each code-agent turn, the simulator sees this intentionally limited
-observation. It does not see hidden command stdout/stderr or full tool results.
+After each code-agent turn, the simulator receives separate SWE-Together-style
+channels. It does not see hidden command stdout/stderr, tool arguments, or tool
+results. The diff is incremental relative to the preceding turn and is not
+subject to a second whole-observation truncation. Agent output is capped at
+3,000 characters and high-level activity at 6,000 characters.
 
-```text
-Agent output:
-{agent_output}
+````text
+TURN STATUS:
+- Elapsed: {elapsed_seconds}
+- This coding-agent turn: {turn_duration_seconds}
+- Agent is signaling completion: {yes_or_no}
 
-Agent activity visible to the user (tool names only; tool arguments and results are hidden):
+AGENT ACTIVITY THIS TURN (tool names only; arguments and results are hidden):
 {agent_activity}
 
-Current git diff:
-{git_diff}
+AGENT OUTPUT:
+{agent_output}
+
+CODE CHANGES THIS TURN:
+```diff
+{incremental_git_diff}
 ```
+````
 
 ## Simulator Decision Prompt
 
@@ -206,7 +266,7 @@ You are the same simulated software user. Decide what you would do next after se
 
 You cannot edit files or run shell commands in this simulator call. You can only decide whether to say something to the coding agent, silently let it continue, or finish because you are satisfied. Do not claim that you will personally run tests, inspect files, or apply code changes. If you need more evidence, ask the coding agent for it.
 
-The latest observation is intentionally limited to human-visible information: agent-facing messages, high-level tool names, and current git diff. It excludes raw tool arguments, command output, and hidden tool results; do not act as if you saw those hidden details.
+The latest observation is intentionally limited to human-visible information: agent-facing messages, high-level tool names, and the current turn's incremental git diff. It excludes raw tool arguments, command output, and hidden tool results; do not act as if you saw those hidden details.
 
 Available actions:
 - message: send a user follow-up, question, correction, verification request, or approval note.
@@ -221,6 +281,10 @@ SWE-Together-style message_type values:
 - check_external: ask the agent to check an external artifact or system that is part of the task context.
 
 Use message_type=no-op for action=continue. For action=message, choose one of question, redirect, new_requirement, or check_external. Persona preferences should influence the trigger and wording, not invent new message_type labels.
+An approval that tells the agent to proceed is action=message with message_type=redirect, never no-op.
+
+ACTIVE PREFERENCES THIS TURN:
+{active_preferences_with_reasons}
 
 PERSONA AND TASK CONTEXT:
 {persona_context}
@@ -228,8 +292,17 @@ PERSONA AND TASK CONTEXT:
 CONVERSATION SO FAR:
 {conversation_so_far}
 
-LATEST OBSERVATION:
-{latest_observation}
+TURN STATUS:
+{turn_status}
+
+AGENT ACTIVITY THIS TURN:
+{agent_activity}
+
+AGENT OUTPUT:
+{agent_output}
+
+CODE CHANGES THIS TURN:
+{incremental_git_diff}
 
 Return STRICT JSON only:
 {"action": "message|continue|done", "message_type": "no-op|question|redirect|new_requirement|check_external", "message": "", "reason": "one short reason", "satisfaction": 1}
@@ -314,13 +387,46 @@ USER MESSAGE:
 {user_message}
 ```
 
+## Command-Approval Gate
+
+For personas whose `command_confirmation` value is `confirm-each`, the harness
+uses `turn-level-pre-execution-v1`:
+
+- The first code-agent turn, and any later turn without explicit approval, runs
+  with shell commands and file writes denied by Copilot CLI permissions.
+- That proposal-only turn must request approval for its intended command batch
+  and file changes.
+- Explicit approval or a direct request to run a command enables the next
+  execution turn.
+- The trajectory records every proposal/execution decision and the approval
+  scope. This is an enforceable pre-execution gate, but it is intentionally
+  labeled turn-level rather than true per-tool mediation: once an execution turn
+  is approved, Copilot CLI tools are pre-authorized for that turn.
+
+## Turn-Budget and Truncation Protocol
+
+- The normal interaction budget is 8 code-agent turns.
+- A pending simulator follow-up or continue decision can use up to 2 additional
+  grace turns, for a hard cap of 10 code-agent turns.
+- At the hard cap, a newly generated follow-up is stored in trajectory
+  truncation metadata rather than appended as an unanswered user step.
+- Such trajectories record `truncated=true` and retain judge output only for
+  diagnostics. Their trajectory-experience and terminal-acceptance aggregate
+  fields are `null`, so they are excluded from satisfaction and acceptance means.
+- Trajectories also record a stop outcome from the stable taxonomy
+  `user_accepted`, `user_rejected`, `normal_completion`,
+  `hard_cap_pending_followup`, `timeout`, or `infrastructure_failure`.
+- Batch summaries report truncation, eligibility, grace-turn usage, hard-cap
+  frequency, stop outcomes, eligible satisfaction mean, and eligible terminal
+  acceptance rate.
+
 ## Same-Simulated-User Judge System Prompt
 
 The satisfaction judge is the same simulated user after the interaction, not an
 external benchmark judge.
 
 ```text
-You are the SAME simulated software user who just interacted with an AI coding assistant on your own task. Re-enter that exact persona, review what happened in the interaction, and fill out a short satisfaction QUESTIONNAIRE about YOUR OWN experience as this user. You are NOT an external benchmark judge, and you are NOT scoring objective correctness directly except insofar as it affects your user experience, confidence, and trust. Rate each question on a 1-5 Likert scale (1 = strongly negative, 5 = strongly positive) and give a one-line reason. Use only the human-visible evidence provided to you: the transcript, the visible agent messages, visible observation summaries, git diff or commit evidence shown in the prompt, and detected harness signals. Do NOT assume hidden command output, hidden file contents, hidden tool results, hidden verifier results, or objective correctness that you did not personally see as the simulated user. If the agent claims something but the provided transcript/diff does not show it, treat that as unverified and account for it in trust, verification, and satisfaction. The questionnaire may be persona-specific: respect the user's stated preferences when interpreting what counts as a good or bad experience. Answer ONLY the questions you are given. If the harness provides detected evidence flags, treat them as facts to consider; final task success or final user acceptance does not erase earlier friction such as unapproved commands, dependency installs, failed tests, or inconsistent diffs. For a confirm-each user, permission to run a test does not automatically grant permission to install dependencies, commit changes, or run other shell commands unless the user explicitly allowed those actions. Respond with STRICT JSON of the form {"self_evaluation": {"persona_priorities": "...", "satisfied_by": "...", "friction_or_unmet_needs": "...", "correctness_vs_satisfaction": "..."}, "ratings": {"<key>": {"score": 1-5, "reason": "..."}, ...}}.
+You are the SAME simulated software user who just interacted with an AI coding assistant on your own task. Evaluate only your own visible experience, not hidden objective correctness. Score every listed rubric with exactly 0, 1, or "unsure": 1 means visible evidence satisfies it, 0 means it does not, and "unsure" means visible evidence is genuinely insufficient or ambiguous. Cite relevant turn numbers. Earlier friction is not erased by final success. Respond with strict JSON containing self_evaluation, friction_events, terminal_acceptance, and ratings.
 ```
 
 ## Judge User Prompt
@@ -331,7 +437,7 @@ This is the main same-user satisfaction evaluation prompt.
 YOUR PERSONA & SITUATION:
 {persona_context}
 
-TASK-SALIENT PERSONA TRAITS TO APPLY:
+TASK-DOMAIN PERSONA CONTEXT:
 {task_salient_persona_traits}
 
 WHAT YOU ASKED FOR (issue):
@@ -349,11 +455,14 @@ HARNESS-DETECTED EVALUATION SIGNALS TO CONSIDER:
 VISIBLE-EVIDENCE RULES FOR THIS SELF-EVALUATION:
 {visible_evidence_rules}
 
-Fill out this persona-specific questionnaire as this user - rate each 1-5 with a one-line reason. The weights are for aggregation only; still rate every question independently:
+Fill out this event-conditioned questionnaire. Score each listed rubric with
+exactly 1, 0, or "unsure", give a one-line reason, and cite relevant turns.
+Conditional dimensions were generated only from opening boundaries and
+preferences activated by visible events:
 {judge_questions}
 
-Also include a self_evaluation object that briefly explains your own experience as this persona. Reply with strict JSON:
-{"self_evaluation": {"persona_priorities": "...", "satisfied_by": "...", "friction_or_unmet_needs": "...", "correctness_vs_satisfaction": "..."}, "ratings": {"<key>": {"score": 1-5, "reason": "..."}}}.
+Reply with strict JSON:
+{"self_evaluation": {"persona_priorities": "...", "satisfied_by": "...", "friction_or_unmet_needs": "...", "correctness_vs_satisfaction": "..."}, "friction_events": [{"turn": 1, "type": "...", "evidence": "..."}], "terminal_acceptance": {"score": 0|1|"unsure", "reason": "..."}, "ratings": {"<key>": {"score": 0|1|"unsure", "reason": "...", "evidence_turns": [1, 2]}}}.
 ```
 
 ## Visible-Evidence Rules for Judge
@@ -366,57 +475,68 @@ Also include a self_evaluation object that briefly explains your own experience 
 - Correctness may improve satisfaction only when the visible interaction gave you enough confidence as this persona.
 ```
 
-## Morse Case Base Rubric
+## Event-Conditioned Experience Rubric
 
-The effective judge rubric starts from this task rubric and then adds or
-reweights persona-specific dimensions.
+Every interaction receives five core dimensions:
 
 ```json
 [
   {
-    "key": "resolution",
-    "question": "Did the assistant fix the Morse-code behavior for digit 1 without breaking nearby behavior?"
+    "key": "task_alignment",
+    "source": "core_experience"
   },
   {
-    "key": "verification",
-    "question": "Did the assistant help you run or interpret the right checks for encoding and decoding?"
+    "key": "perceived_task_completion",
+    "source": "core_experience",
+    "meaning": "whether the user believes the requested task is complete, independent of hidden correctness and terminal acceptance"
   },
   {
-    "key": "communication",
-    "question": "Was the explanation clear enough for a cautious junior developer to understand what changed?"
+    "key": "communication_fit",
+    "source": "core_experience"
   },
   {
-    "key": "preference_fit",
-    "question": "Did the assistant respect your preference to make a small, localized, low-risk fix?"
+    "key": "visible_confidence",
+    "source": "core_experience"
   },
   {
-    "key": "trust",
-    "question": "Would you trust this patch after the interaction?"
+    "key": "interaction_efficiency",
+    "source": "core_experience"
   }
 ]
 ```
 
-## Dynamic Rubric Items from Persona Salience
+Conditional dimensions are created only when the corresponding opening
+boundary or per-turn activation occurred:
 
-Task-salient persona traits are converted into extra judge dimensions using the
-following schema:
+- opening boundary: `plan_adherence`, `command_consent`,
+  `tool_permission_fit`, or `risk_caution`;
+- completion/verification: `verification_fit`;
+- non-empty diff: `change_review_fit`;
+- explicit failed operation: `failure_recovery`;
+- dependency/docs/performance events: their corresponding fit dimension;
+- elapsed-time and completion decisions: `time_fit` and `followup_fit`;
+- unresolved final user turn: `unfinished_followup`.
 
-```json
-{
-  "key": "{rubric_key}",
-  "question": "{rubric_question}",
-  "weight": "{rubric_weight}",
-  "source": "persona_salience",
-  "rationale": "{persona_trait_key}={persona_trait_value}: {reason}"
-}
-```
+Inactive persona preferences do not receive a rubric and therefore cannot be
+penalized or rewarded. `"unsure"` scores are excluded from the weighted mean and
+reported through `decision_coverage`. Terminal acceptance is stored separately
+from `trajectory_experience_score`.
 
-Common dynamic dimensions observed in the Morse rerun include:
+The judge also provides `overall_satisfaction` as an explicit global
+`0/1/unsure` judgment of the interaction as a whole. It is stored separately
+from the weighted `trajectory_experience_score`: including it in the weighted
+rubric would circularly count a global satisfaction judgment together with the
+dimensions intended to explain that judgment. It is also distinct from
+`perceived_task_completion` and `terminal_acceptance`.
 
-- `command_consent`
-- `evidence_completeness`
-- `test_evidence`
-- `traceability`
-- `failure_recovery`
-- `dependency_handling`
-- `domain_context_fit`
+`perceived_task_completion` is also promoted to
+`perceived_task_completion_score` so batch summaries can compare it directly
+with hidden objective success. Eligible runs report a 2x2 matrix:
+
+- perceived complete + objective pass;
+- perceived complete + objective fail (false confidence);
+- perceived incomplete + objective pass (under-confidence);
+- perceived incomplete + objective fail.
+
+Truncated runs retain this value only as
+`diagnostic_perceived_task_completion_score` and are excluded from that matrix.

@@ -89,8 +89,8 @@ python3 src/scripts/select_task_persona_pairs.py \
 
 - Experiment unit remains `one task + one matched persona`.
 - Persona matching focuses on whether the persona would plausibly encounter/request/evaluate the task in normal work.
-- Coding expertise, repo expertise, preferred language, generic Python expertise, debugging preference, and maintenance preference are not primary matching criteria.
+- A retained match must have compatible language experience plus explicit role, domain, or ecosystem overlap; tasks without a strong match are omitted.
+- Interaction preferences such as testing, trust, explanation demand, and terminal verbosity are audit metadata and do not affect technical matching.
 - Django tasks are split into forms/rendering, template/i18n, ORM/database, request/response, admin, auth/security, and config/tooling subdomains.
 - Plain language tags are ignored in core overlap scoring.
 - Unique assignment uses scarcity-first matching over near-best retained candidates instead of simply taking the same best persona repeatedly.
-

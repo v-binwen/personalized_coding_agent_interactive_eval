@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import csv
 import gzip
+import hashlib
 import heapq
 import json
 import re
@@ -38,7 +39,6 @@ DOMAIN_KEYWORDS = {
         "url",
         "route",
         "middleware",
-        "api",
     ],
     "frontend_ui": ["html", "render", "rendering", "widget", "css", "dom", "browser"],
     "auth_security": [
@@ -59,10 +59,56 @@ DOMAIN_KEYWORDS = {
     "parsing": ["parse", "parser", "parsing", "multipart", "schema", "serialization", "deserialize"],
     "concurrency": ["async", "await", "concurrent", "concurrency", "thread", "stream", "streaming", "cancellation"],
     "performance": ["performance", "memory", "cache", "caching", "benchmark", "slow", "fast"],
-    "docs": ["documentation", "docstring", "sphinx", "warning", "deprecation", "deprecated", "message"],
+    "docs": ["documentation", "docstring", "sphinx", "warning", "deprecation", "deprecated"],
+    "version_control": [
+        "version control",
+        "git repository",
+        "git index",
+        "worktree",
+        "merge commit",
+        "merge conflict",
+        "commit hash",
+    ],
+    "messaging": [
+        "message queue",
+        "consumer",
+        "broker",
+        "dead letter",
+        "queue ttl",
+        "virtual transport",
+        "single-active-consumer",
+    ],
+    "language_tooling": [
+        "syntax",
+        "parser",
+        "interpreter",
+        "compiler",
+        "formatter",
+        "lint rule",
+        "abstract syntax tree",
+        "parameter list",
+        "typed variable",
+    ],
+    "data_modeling": [
+        "schema",
+        "serialization",
+        "dataclass",
+        "field mapping",
+        "type safety",
+        "validation",
+        "recursive data",
+        "attribute requirements",
+    ],
+    "database": ["sql", "dynamodb", "database", "ddl", "table schema", "query formatter"],
+    "standards_interop": ["rfc ", "rfc-", "icalendar", "interoperability", "protocol compliance"],
 }
 
 LANGUAGE_TAGS = {"python", "javascript", "typescript", "java", "go", "rust", "cpp"}
+GENERIC_DOMAIN_TAG_WEIGHTS = {
+    "docs": 4,
+    "parsing": 4,
+    "performance": 4,
+}
 
 DJANGO_SUBDOMAIN_KEYWORDS = {
     "django_forms_rendering": [
@@ -170,6 +216,12 @@ ROLE_TAGS = {
         "web",
         "tooling",
         "parsing",
+        "version_control",
+        "messaging",
+        "language_tooling",
+        "data_modeling",
+        "database",
+        "standards_interop",
         "django_orm_db",
         "django_http_request",
         "django_admin",
@@ -180,6 +232,11 @@ ROLE_TAGS = {
         "frontend_ui",
         "tooling",
         "parsing",
+        "messaging",
+        "language_tooling",
+        "data_modeling",
+        "database",
+        "standards_interop",
         "django_forms_rendering",
         "django_templates_i18n",
         "django_admin",
@@ -189,28 +246,52 @@ ROLE_TAGS = {
     "mobile-engineering": {"frontend_ui", "tooling"},
     "qa-test-engineering": {"testing"},
     "security-engineering": {"auth_security", "testing", "django_auth_security"},
-    "data-engineering": {"data_ml", "tooling", "performance", "django_orm_db"},
+    "data-engineering": {"data_ml", "tooling", "performance", "data_modeling", "database", "django_orm_db"},
     "ml-engineering": {"data_ml", "math", "performance"},
     "data-science": {"data_ml", "math"},
     "research": {"math", "data_ml", "docs"},
-    "systems-engineering": {"tooling", "concurrency", "performance"},
-    "devops-sre": {"tooling", "performance", "web"},
-    "devops": {"tooling", "performance", "web"},
+    "systems-engineering": {
+        "tooling",
+        "concurrency",
+        "performance",
+        "version_control",
+        "messaging",
+        "language_tooling",
+        "standards_interop",
+    },
+    "devops-sre": {"tooling", "performance", "web", "version_control", "messaging"},
+    "devops": {"tooling", "performance", "web", "version_control", "messaging"},
     "engineering-management": {"docs", "tooling"},
     "ui-ux": {"frontend_ui"},
 }
 
 DOMAIN_TAGS = {
     "web-ui": {"frontend_ui", "web"},
-    "web-services": {"web", "parsing", "django_http_request", "django_orm_db"},
+    "web-services": {
+        "web",
+        "parsing",
+        "messaging",
+        "data_modeling",
+        "database",
+        "standards_interop",
+        "django_http_request",
+        "django_orm_db",
+    },
     "security": {"auth_security", "testing", "django_auth_security"},
-    "cloud-infrastructure": {"web", "tooling", "performance"},
+    "cloud-infrastructure": {"web", "tooling", "performance", "version_control", "messaging"},
     "data-analytics": {"data_ml", "math"},
     "machine-learning": {"data_ml", "math", "performance"},
-    "developer-tools": {"tooling", "testing", "docs", "django_config_tooling"},
-    "systems": {"tooling", "concurrency", "performance"},
-    "compilers": {"tooling", "parsing", "performance"},
-    "databases": {"tooling", "performance", "django_orm_db"},
+    "developer-tools": {
+        "tooling",
+        "testing",
+        "docs",
+        "version_control",
+        "language_tooling",
+        "django_config_tooling",
+    },
+    "systems": {"tooling", "concurrency", "performance", "version_control", "messaging", "standards_interop"},
+    "compilers": {"tooling", "parsing", "performance", "language_tooling"},
+    "databases": {"tooling", "performance", "data_modeling", "database", "django_orm_db"},
     "general-software": {"tooling", "docs"},
     "compiler-tools": {"tooling", "parsing", "performance"},
     "mobile": {"frontend_ui"},
@@ -564,17 +645,52 @@ def persona_profile(record: dict) -> PersonaProfile:
     )
 
 
+def language_fit(task: TaskProfile, persona: PersonaProfile) -> tuple[bool, int, list[str]]:
+    language = task.language.lower()
+    if not language:
+        return True, 0, []
+
+    preferred = persona.preferred_language == language
+    ecosystem = language in ECOSYSTEM_TAGS.get(persona.primary_ecosystem, set())
+    expert = persona.language_expertise.get(language) == "high"
+    if not (preferred or ecosystem or expert):
+        return False, 0, [f"language mismatch: task requires {language}"]
+
+    score = 0
+    reasons: list[str] = []
+    if preferred:
+        score += 12
+        reasons.append(f"prefers task language: {language}")
+    if ecosystem:
+        score += 10
+        reasons.append(f"{persona.primary_ecosystem} ecosystem supports {language}")
+    if expert:
+        score += 6
+        reasons.append(f"high {language} expertise")
+    return True, score, reasons
+
+
 def score_task_persona_components(task: TaskProfile, persona: PersonaProfile) -> tuple[int, int, list[str], list[str]]:
     likelihood = 0
     evaluation = 0
     likelihood_reasons: list[str] = []
     evaluation_reasons: list[str] = []
 
+    compatible, language_score, language_reasons = language_fit(task, persona)
+    if not compatible:
+        return -100, 0, language_reasons, []
+    likelihood += language_score
+    likelihood_reasons.extend(language_reasons)
+
     overlap = sorted((task.tags & persona.tags) - LANGUAGE_TAGS)
-    if overlap:
-        points = min(len(overlap), 5) * 10
-        likelihood += points
-        likelihood_reasons.append(f"domain overlap: {', '.join(overlap[:5])}")
+    if not overlap:
+        return -50, 0, ["no role/domain/ecosystem overlap"], []
+    points = min(
+        sum(GENERIC_DOMAIN_TAG_WEIGHTS.get(tag, 10) for tag in overlap[:5]),
+        50,
+    )
+    likelihood += points
+    likelihood_reasons.append(f"domain overlap: {', '.join(overlap[:5])}")
 
     if "testing" in task.tags or task.ux_gap_score >= 30:
         if persona.testing_preference == "require-tests":
@@ -710,9 +826,74 @@ def score_task_persona_components(task: TaskProfile, persona: PersonaProfile) ->
     }:
         likelihood += 14
         likelihood_reasons.append(f"{persona.role_family} fits concurrency task")
+    if "language_tooling" in task.tags and persona.role_family in {
+        "systems-engineering",
+        "backend-engineering",
+    }:
+        likelihood += 12
+        likelihood_reasons.append(f"{persona.role_family} fits language-tooling work")
+    if "language_tooling" in task.tags and persona.primary_domain in {
+        "compilers",
+        "developer-tools",
+    }:
+        likelihood += 10
+        likelihood_reasons.append(f"{persona.primary_domain} domain fits language-tooling work")
+    if {"data_modeling", "database"} & task.tags and persona.role_family in {
+        "backend-engineering",
+        "full-stack-engineering",
+        "data-engineering",
+    }:
+        likelihood += 12
+        likelihood_reasons.append(f"{persona.role_family} fits data-modeling/database work")
+    if {"data_modeling", "database"} & task.tags and persona.primary_domain in {
+        "databases",
+        "web-services",
+        "data-analytics",
+    }:
+        likelihood += 10
+        likelihood_reasons.append(f"{persona.primary_domain} domain fits data-modeling/database work")
+    if "messaging" in task.tags and persona.role_family in {
+        "backend-engineering",
+        "systems-engineering",
+        "devops-sre",
+    }:
+        likelihood += 12
+        likelihood_reasons.append(f"{persona.role_family} fits messaging infrastructure")
+    if "messaging" in task.tags and persona.primary_domain in {
+        "cloud-infrastructure",
+        "systems",
+        "web-services",
+    }:
+        likelihood += 10
+        likelihood_reasons.append(f"{persona.primary_domain} domain fits messaging infrastructure")
+    if "version_control" in task.tags and persona.role_family in {
+        "backend-engineering",
+        "systems-engineering",
+        "devops-sre",
+    }:
+        likelihood += 10
+        likelihood_reasons.append(f"{persona.role_family} fits version-control workflow")
+    if "version_control" in task.tags and persona.primary_domain in {
+        "cloud-infrastructure",
+        "developer-tools",
+        "systems",
+    }:
+        likelihood += 8
+        likelihood_reasons.append(f"{persona.primary_domain} domain fits version-control workflow")
+    if "standards_interop" in task.tags and persona.role_family in {
+        "backend-engineering",
+        "systems-engineering",
+        "research",
+    }:
+        likelihood += 10
+        likelihood_reasons.append(f"{persona.role_family} fits standards/interoperability work")
     if "docs" in task.tags and compact(persona.raw, "coding_specific.concrete.documentation_preference") == "required":
         evaluation += 2
         evaluation_reasons.append("documentation preference fits docs/deprecation task")
+
+    if task.task_kind in TASK_TYPE_ALIASES.get(persona.task_type_preference, set()):
+        likelihood += 4
+        likelihood_reasons.append(f"prefers {persona.task_type_preference} tasks")
 
     if persona.command_confirmation == "auto-run":
         evaluation += 1
@@ -723,7 +904,7 @@ def score_task_persona_components(task: TaskProfile, persona: PersonaProfile) ->
 
 def task_persona_score(task: TaskProfile, persona: PersonaProfile) -> tuple[int, list[str]]:
     likelihood, evaluation, likelihood_reasons, evaluation_reasons = score_task_persona_components(task, persona)
-    score = likelihood + round(evaluation * 0.25)
+    score = likelihood
     reasons = likelihood_reasons + [f"secondary evaluation signal: {r}" for r in evaluation_reasons[:2]]
     return score, reasons[:8]
 
@@ -743,6 +924,9 @@ def persona_summary(persona: PersonaProfile) -> dict:
         "years_of_experience": prof.get("years_of_experience", ""),
         "primary_domain": persona.primary_domain,
         "primary_ecosystem": persona.primary_ecosystem,
+        "preferred_language": persona.preferred_language,
+        "coding_expertise": persona.coding_expertise,
+        "language_expertise": persona.language_expertise,
         "work_context": prof.get("work_context", ""),
         "repository_scale_experience": prof.get("repository_scale_experience", ""),
         "testing_preference": persona.testing_preference,
@@ -776,6 +960,15 @@ def task_summary(task: TaskProfile) -> dict:
     }
 
 
+def candidate_tiebreak(task_id: str, persona_id_value: str) -> str:
+    return hashlib.sha256(f"{task_id}\0{persona_id_value}".encode()).hexdigest()
+
+
+def candidate_rank(task_id: str, candidate: dict) -> tuple[int, str]:
+    pid = candidate_persona_id(candidate)
+    return int(candidate.get("match_score") or 0), candidate_tiebreak(task_id, pid)
+
+
 def build_pairs(
     tasks: list[TaskProfile],
     persona_db: Path,
@@ -791,20 +984,21 @@ def build_pairs(
         persona_count += 1
         for task in tasks:
             likelihood, evaluation, likelihood_reasons, evaluation_reasons = score_task_persona_components(task, profile)
-            score = likelihood + round(evaluation * 0.25)
+            score = likelihood
             reasons = (likelihood_reasons + [f"secondary evaluation signal: {r}" for r in evaluation_reasons[:2]])[:8]
+            candidate = {
+                "match_score": score,
+                "likelihood_score": likelihood,
+                "evaluation_signal_score": evaluation,
+                "match_reasons": reasons,
+                "likelihood_reasons": likelihood_reasons,
+                "evaluation_signal_reasons": evaluation_reasons,
+                "persona": persona_summary(profile),
+            }
             item = (
                 score,
-                profile.persona_id,
-                {
-                    "match_score": score,
-                    "likelihood_score": likelihood,
-                    "evaluation_signal_score": evaluation,
-                    "match_reasons": reasons,
-                    "likelihood_reasons": likelihood_reasons,
-                    "evaluation_signal_reasons": evaluation_reasons,
-                    "persona": persona_summary(profile),
-                },
+                candidate_tiebreak(task.task_id, profile.persona_id),
+                candidate,
             )
             heap = heaps[task.task_id]
             if len(heap) < top_k:
@@ -834,14 +1028,16 @@ def candidate_persona_id(candidate: dict) -> str:
     return ((candidate.get("persona") or {}).get("persona_id") or "").strip()
 
 
-def viable_assignment_candidates(pair: dict, score_window: int) -> list[dict]:
+def viable_assignment_candidates(pair: dict, score_window: int, minimum_match_score: int) -> list[dict]:
     top_personas = pair.get("top_personas") or []
     if not top_personas:
         return []
     best_score = int(top_personas[0].get("match_score") or 0)
-    cutoff = max(1, best_score - score_window)
+    if best_score < minimum_match_score:
+        return []
+    cutoff = max(minimum_match_score, best_score - score_window)
     viable = [candidate for candidate in top_personas if int(candidate.get("match_score") or 0) >= cutoff]
-    return viable or top_personas
+    return viable
 
 
 def apply_assignment(pair: dict, selected: dict | None, used: set[str]) -> dict:
@@ -862,13 +1058,20 @@ def apply_assignment(pair: dict, selected: dict | None, used: set[str]) -> dict:
     return pair
 
 
-def assign_selected_personas(pairs: list[dict], allow_repeated: bool, score_window: int) -> list[dict]:
+def assign_selected_personas(
+    pairs: list[dict],
+    allow_repeated: bool,
+    score_window: int,
+    minimum_match_score: int,
+) -> list[dict]:
     used: set[str] = set()
     assigned: list[dict] = []
     if allow_repeated:
         for pair in pairs:
             top_personas = pair.get("top_personas") or []
-            assigned.append(apply_assignment(pair, top_personas[0] if top_personas else None, used))
+            selected = top_personas[0] if top_personas else None
+            if selected and int(selected.get("match_score") or 0) >= minimum_match_score:
+                assigned.append(apply_assignment(pair, selected, used))
         assigned.sort(
             key=lambda row: (
                 -row["selected_pair_score"],
@@ -883,7 +1086,7 @@ def assign_selected_personas(pairs: list[dict], allow_repeated: bool, score_wind
         ranked: list[tuple[tuple[int, int, int, int, str], int, list[dict], list[dict]]] = []
         for idx, pair in enumerate(remaining):
             top_personas = pair.get("top_personas") or []
-            viable = viable_assignment_candidates(pair, score_window)
+            viable = viable_assignment_candidates(pair, score_window, minimum_match_score)
             available = [candidate for candidate in viable if candidate_persona_id(candidate) not in used]
             best_score = int(top_personas[0].get("match_score") or 0) if top_personas else 0
             best_available_score = int(available[0].get("match_score") or 0) if available else 0
@@ -898,8 +1101,10 @@ def assign_selected_personas(pairs: list[dict], allow_repeated: bool, score_wind
             ranked.append((priority, idx, available, top_personas))
         _priority, idx, available, top_personas = min(ranked, key=lambda item: item[0])
         pair = remaining.pop(idx)
-        selected = available[0] if available else (top_personas[0] if top_personas else None)
-        assigned.append(apply_assignment(pair, selected, used))
+        if available:
+            assigned.append(apply_assignment(pair, available[0], used))
+        elif top_personas and int(top_personas[0].get("match_score") or 0) >= minimum_match_score:
+            assigned.append(apply_assignment(pair, top_personas[0], used))
     assigned.sort(
         key=lambda row: (
             -row["selected_pair_score"],
@@ -923,14 +1128,15 @@ def write_outputs(pairs: list[dict], args: argparse.Namespace, persona_count: in
             "task_score": "Inherited from existing SWE-bench/DeepSWE candidate selectors: feasibility + UX-gap potential.",
             "default_matching_goal": "Prioritize who is most likely to encounter/request the task, not who would be strictest as a judge.",
             "persona_match_score": [
-                "role/domain/ecosystem overlap with task tags, ignoring plain programming-language overlap",
+                "required-language compatibility from preferred language, ecosystem, or recorded language expertise",
+                "role/domain/ecosystem overlap with task tags, with reduced weight for generic parsing/docs/performance tags",
                 "Django tasks are split into forms/rendering, template/i18n, ORM/database, request/response, admin, auth/security, and config/tooling subdomains",
                 "extra role fit for auth/security, UI/rendering, data/math, concurrency, and docs/deprecation tasks",
-                "testing, trust, explanation, and terminal-output preferences are retained only as low-weight secondary evaluation signals",
+                "testing, trust, explanation, and terminal-output preferences are recorded for evaluation but do not affect matching",
             ],
-            "match_score": "likelihood_score + round(evaluation_signal_score * 0.25)",
+            "match_score": "likelihood_score only; evaluation_signal_score is audit metadata",
             "pair_score": "task.selection_score + selected_persona.match_score; best_persona/top_personas are still preserved for auditing.",
-            "unique_assignment": "When repeated personas are disallowed, tasks are assigned with scarcity-first unique matching over near-best retained candidates.",
+            "unique_assignment": "Use scarcity-first unique matching over near-best candidates; fall back to the task's best persona only when no unique candidate remains.",
             "note": "Persona is still injected separately at run time; this selector only chooses which persona should be paired with which task.",
         },
         "task_pool": args.task_pool,
@@ -941,6 +1147,7 @@ def write_outputs(pairs: list[dict], args: argparse.Namespace, persona_count: in
         "personas_scanned": persona_count,
         "top_k_personas_per_task": args.top_k,
         "unique_assignment_score_window": args.assignment_score_window,
+        "minimum_match_score": args.minimum_match_score,
         "allow_repeated_personas": args.allow_repeated_personas,
     }
 
@@ -1106,6 +1313,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="For unique assignment, only treat candidates within this many match-score points of the raw best persona as near-best alternatives.",
     )
     ap.add_argument(
+        "--minimum-match-score",
+        type=int,
+        default=40,
+        help="Drop tasks whose best available persona scores below this threshold.",
+    )
+    ap.add_argument(
         "--allow-repeated-personas",
         action="store_true",
         help="Keep the raw best persona for each task even if the same persona is selected many times.",
@@ -1128,9 +1341,16 @@ def main(argv: list[str] | None = None) -> int:
     if not tasks:
         raise SystemExit("no tasks found")
     pairs, persona_count = build_pairs(tasks, args.persona_db, max_personas, args.top_k)
-    pairs = assign_selected_personas(pairs, args.allow_repeated_personas, args.assignment_score_window)
+    task_count = len(pairs)
+    pairs = assign_selected_personas(
+        pairs,
+        args.allow_repeated_personas,
+        args.assignment_score_window,
+        args.minimum_match_score,
+    )
     write_outputs(pairs, args, persona_count)
     print(f"tasks paired: {len(pairs)}")
+    print(f"tasks dropped: {task_count - len(pairs)}")
     print(f"personas scanned: {persona_count}")
     print(f"wrote {args.out_prefix.with_suffix('.json').relative_to(REPO_TOP)}")
     print(f"wrote {args.out_prefix.with_suffix('.md').relative_to(REPO_TOP)}")

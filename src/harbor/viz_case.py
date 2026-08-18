@@ -357,6 +357,7 @@ def parse_trial(trial: Path):
             except Exception:
                 persona_salience = []
     environment = (res.get("config") or {}).get("environment") or {}
+    verifier_result = res.get("verifier_result") or {}
 
     # Aggregate the SUT (Copilot) cost across all its sessions. Copilot exposes NO
     # token counts — only premiumRequests + code-change stats — so the driver/SUT
@@ -411,6 +412,30 @@ def parse_trial(trial: Path):
         "trajectory_steps": trajectory_steps,
         "trajectory_extra": trajectory_extra,
         "copilot_model_calls": trajectory_model_calls,
+        "interaction_evaluation": {
+            "evaluation_eligible": verifier_result.get("evaluation_eligible"),
+            "evaluation_exclusion_reason": verifier_result.get("evaluation_exclusion_reason"),
+            "trajectory_experience_score": verifier_result.get("trajectory_experience_score"),
+            "perceived_task_completion_score": verifier_result.get(
+                "perceived_task_completion_score"
+            ),
+            "overall_satisfaction_score": verifier_result.get(
+                "overall_satisfaction_score"
+            ),
+            "terminal_acceptance_score": verifier_result.get("terminal_acceptance_score"),
+            "diagnostic_trajectory_experience_score": verifier_result.get(
+                "diagnostic_trajectory_experience_score"
+            ),
+            "diagnostic_perceived_task_completion_score": verifier_result.get(
+                "diagnostic_perceived_task_completion_score"
+            ),
+            "diagnostic_overall_satisfaction": verifier_result.get(
+                "diagnostic_overall_satisfaction"
+            ),
+            "diagnostic_terminal_acceptance": verifier_result.get(
+                "diagnostic_terminal_acceptance"
+            ),
+        },
     }
 
 
@@ -845,7 +870,57 @@ def render_user_enabled_stats(t):
     user_calls = [c for c in calls if c.get("role") == "user_simulator"]
     code_calls = [c for c in calls if c.get("role") == "code_agent"]
     extra = t.get("trajectory_extra") or {}
+    evaluation = t.get("interaction_evaluation") or {}
     stop = extra.get("stop_reason") or "—"
+    outcome = extra.get("stop_outcome") or "—"
+    eligible = evaluation.get("evaluation_eligible")
+    eligible_display = "—" if eligible is None else ("yes" if eligible else "no")
+    experience = evaluation.get("trajectory_experience_score")
+    diagnostic_experience = evaluation.get("diagnostic_trajectory_experience_score")
+    experience_display = (
+        f"{experience:.3f}"
+        if isinstance(experience, (int, float))
+        else (
+            f"diag {diagnostic_experience:.3f}"
+            if isinstance(diagnostic_experience, (int, float))
+            else "—"
+        )
+    )
+    acceptance = evaluation.get("terminal_acceptance_score")
+    diagnostic_acceptance = evaluation.get("diagnostic_terminal_acceptance") or {}
+    acceptance_display = (
+        str(acceptance)
+        if acceptance is not None
+        else (
+            f"diag {diagnostic_acceptance.get('score')}"
+            if diagnostic_acceptance.get("score") is not None
+            else "—"
+        )
+    )
+    perceived_completion = evaluation.get("perceived_task_completion_score")
+    diagnostic_completion = evaluation.get(
+        "diagnostic_perceived_task_completion_score"
+    )
+    perceived_completion_display = (
+        str(perceived_completion)
+        if perceived_completion is not None
+        else (
+            f"diag {diagnostic_completion}"
+            if diagnostic_completion is not None
+            else "—"
+        )
+    )
+    overall_satisfaction = evaluation.get("overall_satisfaction_score")
+    diagnostic_satisfaction = evaluation.get("diagnostic_overall_satisfaction") or {}
+    overall_satisfaction_display = (
+        str(overall_satisfaction)
+        if overall_satisfaction is not None
+        else (
+            f"diag {diagnostic_satisfaction.get('score')}"
+            if diagnostic_satisfaction.get("score") is not None
+            else "—"
+        )
+    )
     user_panel = (
         _stat(fmt_int(len(user_calls)), "simulator calls") +
         _stat(fmt_int(t["n_persona_turns"]), "user steps") +
@@ -856,7 +931,14 @@ def render_user_enabled_stats(t):
         _stat(fmt_int(len(code_calls)), "code-agent calls") +
         _stat(fmt_int(t["n_copilot_sessions"]), "code turns") +
         _stat(esc(_model_set(code_calls)), "chosen models") +
-        _stat(esc(stop), "stop reason")
+        _stat(esc(stop), "stop reason") +
+        _stat(esc(outcome), "stop outcome") +
+        _stat(fmt_int(extra.get("grace_turns_used")), "grace turns") +
+        _stat(eligible_display, "eval eligible") +
+        _stat(experience_display, "experience") +
+        _stat(perceived_completion_display, "perceived done") +
+        _stat(overall_satisfaction_display, "overall satisfaction") +
+        _stat(acceptance_display, "acceptance")
     )
     rows = []
     for c in calls:
@@ -872,11 +954,27 @@ def render_user_enabled_stats(t):
         + "".join(rows)
         + '</table>'
     ) if rows else ""
+    truncation = extra.get("truncation") or {}
+    pending = ""
+    if truncation:
+        pending = (
+            '<div class="p-note"><strong>Turn-budget truncation:</strong> '
+            f'{esc(truncation.get("reason") or "turn budget exhausted")}; '
+            f'pending action <code>{esc(truncation.get("pending_action") or "—")}</code>, '
+            f'type <code>{esc(truncation.get("pending_message_type") or "—")}</code>. '
+            f'<strong>Pending message:</strong> '
+            f'{esc(truncation.get("pending_message") or "(none)")}. '
+            f'<strong>Reason:</strong> '
+            f'{esc(truncation.get("pending_reason") or "(none)")}. '
+            f'<strong>Aggregate evaluation:</strong> excluded'
+            f'{": " + esc(evaluation.get("evaluation_exclusion_reason")) if evaluation.get("evaluation_exclusion_reason") else ""}.'
+            '</div>'
+        )
     return (
         '<div class="panels">'
         f'<div class="panel drv"><div class="p-h">🧑 Simulated user <span class="muted">Copilot CLI auto</span></div><div class="stats">{user_panel}</div></div>'
         f'<div class="panel sut"><div class="p-h">🤖 Code agent <span class="muted">Copilot CLI auto · same task session</span></div><div class="stats">{code_panel}</div></div>'
-        '</div>' + table
+        '</div>' + pending + table
     )
 
 

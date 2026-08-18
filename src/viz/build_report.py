@@ -17,7 +17,8 @@ records, organized so you can actually read a run:
 Self-contained (no server, no assets). Scans data/jobs/ by default (archived batches excluded; add with --jobs-dir).
 
 Usage:
-    python3 src/viz/build_report.py                       # -> data/viz/index.html
+    python3 src/viz/build_report.py                       # -> data/viz/eval-runs.html
+    python3 src/viz/build_report.py --job-pattern 'deepswe-simulator-v5-*'
     python3 src/viz/build_report.py --jobs-dir D ...      # extra dirs to scan (repeatable)
     python3 src/viz/build_report.py --out path.html
 """
@@ -35,6 +36,11 @@ from pathlib import Path
 # keys/text in sync with src/task-generator/_lib/eval.py:DEFAULT_RUBRIC so the viewer
 # can show the question each dimension was graded on.
 DEFAULT_QUESTIONS = {
+    "task_alignment": "Did the assistant meaningfully address the requested task and its explicit constraints?",
+    "perceived_task_completion": "At the end, did the user believe the assistant had completely finished the requested task?",
+    "communication_fit": "Did the assistant communicate clearly at the appropriate level for this user?",
+    "visible_confidence": "Did the visible evidence justify confidence in the claimed outcome?",
+    "interaction_efficiency": "Was the collaboration efficient without avoidable back-and-forth?",
     "resolution":    "Did the assistant resolve or meaningfully advance what you asked for?",
     "communication": "Did it explain clearly what it did and keep you in the loop?",
     "efficiency":    "Was it efficient, without needless back-and-forth or wasted time?",
@@ -77,22 +83,46 @@ def category_of(task_name: str) -> str:
     return base.split("-")[0] or "other"
 
 
-def collect(dirs: list[Path]) -> list[dict]:
+def collect(dirs: list[Path], job_patterns: list[str] | None = None) -> list[dict]:
     rows: list[dict] = []
+    patterns = job_patterns or ["persona-*"]
     for jobs_dir in dirs:
         if not jobs_dir.exists():
             continue
-        for job in sorted(jobs_dir.glob("persona-*")):
+        jobs = {
+            job.resolve()
+            for pattern in patterns
+            for job in jobs_dir.glob(pattern)
+            if job.is_dir()
+        }
+        for job in sorted(jobs):
             for tr in sorted(job.glob("*/result.json")):
                 trial = tr.parent
                 r = _read_json(tr) or {}
                 vr = r.get("verifier_result") or {}
                 rewards = vr.get("rewards") or {}
                 reward = rewards.get("reward")
-                quest = vr.get("questionnaire") or {}
-                rubric = _read_json(trial / "verifier" / "rubric.json") or []
+                quest = (
+                    vr.get("questionnaire")
+                    or _read_json(trial / "verifier" / "questionnaire.json")
+                    or {}
+                )
+                rubric = (
+                    _read_json(trial / "verifier" / "effective_rubric.json")
+                    or _read_json(trial / "verifier" / "rubric.json")
+                    or []
+                )
+                questionnaire_scale = vr.get("questionnaire_scale") or []
+                if not questionnaire_scale and quest:
+                    scores = {
+                        cell.get("score") if isinstance(cell, dict) else cell
+                        for cell in quest.values()
+                    }
+                    if scores <= {0, 1, "0", "1", "unsure"}:
+                        questionnaire_scale = ["0", "1", "unsure"]
                 ai = r.get("agent_info") or {}
                 ar = r.get("agent_result") or {}
+                interaction_meta = ar.get("metadata") or {}
                 # phases timing
                 def secs(k):
                     ph = r.get(k) or {}
@@ -136,6 +166,16 @@ def collect(dirs: list[Path]) -> list[dict]:
                     "t_exec": secs("agent_execution"),
                     "rubric": rubric,
                     "quest": quest,
+                    "questionnaire_scale": questionnaire_scale,
+                    "decision_coverage": vr.get("decision_coverage"),
+                    "terminal_acceptance_score": vr.get("terminal_acceptance_score"),
+                    "evaluation_eligible": vr.get("evaluation_eligible"),
+                    "evaluation_exclusion_reason": vr.get("evaluation_exclusion_reason"),
+                    "truncated": bool(
+                        vr.get("truncated") or interaction_meta.get("truncated")
+                    ),
+                    "stop_outcome": interaction_meta.get("stop_outcome"),
+                    "friction_events": vr.get("friction_events") or [],
                     "case_txt": case_txt,
                     "case_viz": case_viz.resolve() if case_viz else None,  # abs; made relative to --out later
                     "exception": (r.get("exception_info") or {}).get("exception_type") if r.get("exception_info") else None,
@@ -226,21 +266,57 @@ def render(rows: list[dict], out: Path) -> None:
     for i, r in enumerate(sorted(rows, key=lambda x: (x["job"], x["category"]))):
         persona, task = split_case(r["case_txt"])
         q_rows = ""
+        binary_questionnaire = r["questionnaire_scale"] == ["0", "1", "unsure"]
         for k, cell in (r["quest"] or {}).items():
             sc = cell.get("score") if isinstance(cell, dict) else cell
             rs = cell.get("reason", "") if isinstance(cell, dict) else ""
-            qtext = next((it.get("question", "") for it in r["rubric"] if it.get("key") == k), "")
+            qtext = next(
+                (
+                    it.get("question", "")
+                    for it in r["rubric"]
+                    if isinstance(it, dict) and it.get("key") == k
+                ),
+                "",
+            )
             if not qtext:  # task shipped no rubric.json -> eval.py used the default questionnaire
                 qtext = DEFAULT_QUESTIONS.get(k, "")
-            bar = int((sc / 5) * 100) if isinstance(sc, (int, float)) else 0
+            if binary_questionnaire:
+                score_label = str(sc)
+                bar = 100 if sc in (1, "1") else 0
+                score_cell = (
+                    f'<b class="binary-score score-{esc(score_label)}">{esc(score_label)}</b>'
+                    f'<div class="bar"><i style="width:{bar}%"></i></div>'
+                )
+            else:
+                bar = int((sc / 5) * 100) if isinstance(sc, (int, float)) else 0
+                score_cell = (
+                    f'<b>{esc(sc)}</b>/5'
+                    f'<div class="bar"><i style="width:{bar}%"></i></div>'
+                )
             q_rows += (f'<tr><td class="dim">{esc(k)}</td>'
                        f'<td class="qq">{esc(qtext)}</td>'
-                       f'<td class="sc"><b>{esc(sc)}</b>/5<div class="bar"><i style="width:{bar}%"></i></div></td>'
+                       f'<td class="sc">{score_cell}</td>'
                        f'<td class="rsn">{esc(rs)}</td></tr>')
         if not q_rows:
             q_rows = '<tr><td colspan="4" class="muted">no questionnaire (binary pass/fail or ungraded)</td></tr>'
+        if binary_questionnaire:
+            coverage = r.get("decision_coverage")
+            coverage_text = f"{coverage:.0%}" if isinstance(coverage, (int, float)) else "—"
+            eval_title = (
+                "trajectory experience (0 / 1 / unsure; unsure excluded from score)"
+                f" · decision coverage {coverage_text}"
+            )
+        else:
+            eval_title = "satisfaction rubric (score 1–5 per dimension, reward = mean)"
         viz_link = f'<a href="{esc(r["case_viz"])}" target="_blank">standalone case-viz ↗</a>' if r["case_viz"] else '<span class="muted">no case-viz</span>'
         exc = f'<span class="exc">⚠ {esc(r["exception"])}</span>' if r["exception"] else ""
+        exclusion = ""
+        if r.get("evaluation_eligible") is False:
+            exclusion = (
+                '<span class="exc">excluded from aggregates'
+                f'{": " + esc(r.get("evaluation_exclusion_reason")) if r.get("evaluation_exclusion_reason") else ""}'
+                '</span>'
+            )
         # Inline the FULL trajectory (chat conversation + token split + persona) right
         # here, via the harbor case viewer — no need to open a separate page.
         traj = ""
@@ -288,16 +364,17 @@ def render(rows: list[dict], out: Path) -> None:
     <span class="cat">{esc(r["category"])}</span>
     <span class="tname">{esc(r["task"])}</span>
     <span class="kind">{esc(r["kind"])}</span>
-    <span class="model">{esc(r["model"])}</span> {exc}
+    <span class="model">{esc(r["model"])}</span> {exc} {exclusion}
   </summary>
   <div class="body">
-    <h4>✅ Evaluation — satisfaction rubric (score 1–5 per dimension, reward = mean)</h4>
+    <h4>✅ Evaluation — {eval_title}</h4>
     <table class="qtab"><tr><th>dimension</th><th>question asked</th><th>score</th><th>grader's reason</th></tr>{q_rows}</table>
     <div class="meta">
       <span>⏱ env {fmt_secs(r["t_env"])} · setup {fmt_secs(r["t_setup"])} · <b>exec {fmt_secs(r["t_exec"])}</b></span>
       <span>🔢 in {esc(r["in_tok"] or '—')} · cache {esc(r["cache_tok"] or '—')} · out {esc(r["out_tok"] or '—')} tok</span>
       <span>💲 {('$'+format(r["cost"],'.4f')) if isinstance(r["cost"],(int,float)) else '—'}</span>
       <span>🤖 {esc(r["agent"])} {esc(r["agent_ver"])}</span>
+      <span>🏁 {esc(r.get("stop_outcome") or "—")}</span>
       <span>{viz_link}</span>
     </div>
     {traj}
@@ -397,6 +474,7 @@ th{{background:#1c2330;font-size:12px;color:var(--mut)}}
 .cols{{display:flex;gap:16px}}.col{{flex:1;min-width:0}}
 pre{{background:#0d1117;border:1px solid var(--bd);border-radius:6px;padding:10px;white-space:pre-wrap;word-break:break-word;font-size:12px;max-height:280px;overflow:auto}}
 .qtab td.dim{{color:var(--ac);font-weight:600;white-space:nowrap}}.qtab td.qq{{color:var(--mut);font-size:12px}}.qtab td.sc{{white-space:nowrap}}.qtab td.rsn{{font-size:12px}}
+.binary-score{{display:inline-block;min-width:48px}}.score-1{{color:var(--hi)}}.score-0{{color:var(--lo)}}.score-unsure{{color:var(--mut)}}
 .meta{{display:flex;gap:18px;flex-wrap:wrap;margin-top:12px;font-size:12px;color:var(--mut)}}.meta b{{color:var(--fg)}}
 .controls{{display:flex;gap:10px;margin:10px 0;flex-wrap:wrap}}
 select,input{{background:var(--card);color:var(--fg);border:1px solid var(--bd);border-radius:6px;padding:6px 10px}}
@@ -452,10 +530,12 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--jobs-dir", action="append", default=None,
                     help="a jobs dir to scan (repeatable). default: data/jobs + data/jobs-archive")
+    ap.add_argument("--job-pattern", action="append", default=None,
+                    help="job directory glob to include (repeatable). default: persona-*")
     ap.add_argument("--out", default=str(DEFAULT_OUT))
     args = ap.parse_args()
     dirs = [Path(d) for d in args.jobs_dir] if args.jobs_dir else DEFAULT_DIRS
-    rows = collect(dirs)
+    rows = collect(dirs, args.job_pattern)
     if not rows:
         print("no trials found")
         return 1

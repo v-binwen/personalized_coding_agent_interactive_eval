@@ -14,7 +14,16 @@ from .generator import Distribution, PersonaGenerator
 from .conflicts import ConflictMatch, ConflictRuleSet
 from .persona import Persona
 from .schema import DEFAULT_SCHEMA, SCHEMA_VERSION, AttributeSpec, PersonaSchema
-from .salience import extract_persona_salience, format_salience_for_prompt, salience_rubric_items
+from .salience import (
+    activate_persona_preferences,
+    extract_persona_salience,
+    extract_interaction_policy,
+    format_active_preferences,
+    format_opening_persona_guidance,
+    format_salience_for_prompt,
+    opening_persona_guidance,
+    salience_rubric_items,
+)
 from .simulator import UserSimulator
 
 __all__ = [
@@ -28,7 +37,12 @@ __all__ = [
     "ConflictMatch",
     "ConflictRuleSet",
     "UserSimulator",
+    "activate_persona_preferences",
     "extract_persona_salience",
+    "extract_interaction_policy",
+    "format_active_preferences",
+    "opening_persona_guidance",
+    "format_opening_persona_guidance",
     "format_salience_for_prompt",
     "salience_rubric_items",
 ]
