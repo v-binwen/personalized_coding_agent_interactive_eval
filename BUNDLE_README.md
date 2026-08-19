@@ -119,6 +119,38 @@ match-score loss, cap fallbacks, quota violations, and optional technically matc
 counterfactual persona candidates. `--target-pairs` is an upper bound: tasks below
 `--minimum-match-score` are excluded rather than retained to fill the target count.
 
+## Full-Persona Counterfactual Selection
+
+`select_full_persona_counterfactuals.py` converts the matched baseline assignments
+and their retained top-500 candidates into a deterministic paired experiment:
+
+```bash
+python3 src/scripts/select_full_persona_counterfactuals.py \
+  --selection-source paper_material/deepswe_persona_matching_diverse_93_20260817.json \
+  --persona-db persona/persona_data/generated/persona-v1-seed-20260805 \
+  --task-root src/harbor/persona-deepswe-matched-20260813 \
+  --plan-output paper_material/deepswe_full93_paired_counterfactual_v5_20260818.json \
+  --persona-output paper_material/deepswe_full93_paired_personas_v5_20260818.json \
+  --minimum-match-score 40 \
+  --maximum-score-drop 25
+```
+
+The selector holds `role_family`, `primary_domain`, `primary_ecosystem`,
+`preferred_language`, and `coding_expertise` constant. It processes tasks in the
+baseline artifact order and chooses a counterfactual by:
+
+1. Excluding every baseline persona and each previously selected counterfactual.
+2. Requiring an exact match on the five technical controls.
+3. Enforcing the minimum match score and maximum score-drop window.
+4. Maximizing Hamming distance across the nine recorded interaction preferences.
+5. Breaking ties by higher match score, then lexicographically smaller persona ID.
+
+The second output is a compact database containing only the selected baseline and
+counterfactual personas. Every selected record is rechecked against the configured
+persona conflict rules. Existing outputs are not replaced unless `--overwrite` is
+passed. Use `--generated-at` with a prior timestamp when byte-for-byte reproduction
+of an existing plan is required.
+
 ## Current Matching Design
 
 - Experiment unit remains `one task + one matched persona`.
